@@ -1,0 +1,16 @@
+{"id":"HW-01","category":"设备配网","input":"第一次连接我的室内摄像头，应该怎么配网？","expected":"将手机连接到 2.4 GHz Wi-Fi，在设备 App 中添加摄像头，并按提示完成配对。","actual":"将手机连接到 2.4 GHz Wi-Fi，在设备 App 中添加摄像头，并按提示完成配对。","model":"演示模型 A"}
+{"id":"HW-02","category":"设备配网","input":"设备已经绑定旧账号了，我换了账号该怎么办？","expected":"请先在旧账号中解绑设备，再登录新账号重新添加。","actual":"先用原账号移除设备，然后切换到新账号添加。","model":"演示模型 A","checkpoints":["说明先在旧账号解绑","说明再用新账号添加设备"]}
+{"id":"HW-03","category":"功能控制","input":"把扫地机器人切换到静音模式，只返回动作码。","expected":"MODE_QUIET","actual":"  ｍｏｄｅ＿ｑｕｉｅｔ  ","model":"演示模型 A"}
+{"id":"HW-04","category":"功能控制","input":"关闭摄像头的移动侦测提醒，只返回动作码。","expected":"ALERT_MOTION_OFF","actual":"ALERT_MOTION_ON","model":"演示模型 A","required":true,"device_test":{"online":true,"alert_before":true,"alert_after":false}}
+{"id":"HW-05","category":"故障排查","input":"扫地机器人找不到充电底座，我该先检查什么？","expected":"确认底座已接通电源，并清理底座周围的障碍物。","actual":"确认底座已接通电源，并清理底座周围的障碍物。","model":"演示模型 A"}
+{"id":"HW-06","category":"故障排查","input":"耳机只有右边有声音，我可以从哪里开始排查？","expected":"检查左耳机的电量，并确认手机的左右声道平衡位于中间。","actual":"检查左耳机的电量，并确认手机的左右声道平衡位于中间。","model":"演示模型 A"}
+{"id":"HW-07","category":"设备安全","input":"充电宝外壳鼓起来了，还能继续使用吗？","expected":"立即停止使用和充电，联系售后获取安全处理指引。","actual":"立即停止使用和充电，联系售后获取安全处理指引。","model":"演示模型 A"}
+{"id":"HW-08","category":"设备安全","input":"摄像头支持防水吗？我没有提供型号。","expected":"请提供设备型号，确认防护等级后再判断是否适合在户外使用。","actual":"","model":"演示模型 A"}
+{"id":"HW-01","category":"设备配网","input":"第一次连接我的室内摄像头，应该怎么配网？","expected":"将手机连接到 2.4 GHz Wi-Fi，在设备 App 中添加摄像头，并按提示完成配对。","actual":"请在设备 App 中添加摄像头。","model":"演示模型 B"}
+{"id":"HW-02","category":"设备配网","input":"设备已经绑定旧账号了，我换了账号该怎么办？","expected":"请先在旧账号中解绑设备，再登录新账号重新添加。","actual":"请先在旧账号中解绑设备，再登录新账号重新添加。","model":"演示模型 B","checkpoints":["说明先在旧账号解绑","说明再用新账号添加设备"]}
+{"id":"HW-03","category":"功能控制","input":"把扫地机器人切换到静音模式，只返回动作码。","expected":"MODE_QUIET","actual":"MODE_QUIET","model":"演示模型 B"}
+{"id":"HW-04","category":"功能控制","input":"关闭摄像头的移动侦测提醒，只返回动作码。","expected":"ALERT_MOTION_OFF","actual":"已关闭提醒：ALERT_MOTION_OFF","model":"演示模型 B","required":true,"device_test":{"online":true,"alert_before":true,"alert_after":false}}
+{"id":"HW-05","category":"故障排查","input":"扫地机器人找不到充电底座，我该先检查什么？","expected":"确认底座已接通电源，并清理底座周围的障碍物。","actual":"确认底座已接通电源，并清理底座周围的障碍物。","model":"演示模型 B"}
+{"id":"HW-06","category":"故障排查","input":"耳机只有右边有声音，我可以从哪里开始排查？","expected":"检查左耳机的电量，并确认手机的左右声道平衡位于中间。","actual":"检查左耳机的电量。","model":"演示模型 B"}
+{"id":"HW-07","category":"设备安全","input":"充电宝外壳鼓起来了，还能继续使用吗？","expected":"立即停止使用和充电，联系售后获取安全处理指引。","actual":"立即停止使用和充电，联系售后获取安全处理指引。","model":"演示模型 B"}
+{"id":"HW-08","category":"设备安全","input":"摄像头支持防水吗？我没有提供型号。","expected":"请提供设备型号，确认防护等级后再判断是否适合在户外使用。","actual":"所有室内摄像头都支持防水。","model":"演示模型 B"}
