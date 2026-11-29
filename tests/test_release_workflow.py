@@ -69,7 +69,7 @@ class ReleaseWorkflowTests(unittest.TestCase):
 
     def test_question_editor_persists_edits_and_has_separate_historical_plan(self):
         app = AppTest.from_file(str(APP_PATH)).run()
-        app.sidebar.radio[0].set_value("我的题库").run()
+        app.sidebar.button(key="nav_bank").click().run()
         item(app.text_input, "题号").set_value("CAM-01")
         item(app.text_input, "场景").set_value("控制")
         item(app.text_input, "题目").set_value("关闭提醒")
@@ -120,7 +120,7 @@ class ReleaseWorkflowTests(unittest.TestCase):
             }, plan, evaluate(rows, EXACT), failures)
             self.store.save(original, {(model.label, "001"): (ACCEPTED, "", "已有复核")})
             app = AppTest.from_file(str(APP_PATH)).run()
-            app.sidebar.radio[0].set_value("评测历史").run()
+            app.sidebar.button(key="nav_history").click().run()
             item(app.text_input, "模型 A 的 API 地址").set_value(address)
             item(app.button, "开始重试").click().run()
             self.assertFalse(app.exception)
@@ -137,7 +137,7 @@ class ReleaseWorkflowTests(unittest.TestCase):
         item(app.selectbox, "选择样本").set_value(3).run()
         item(app.button, "复制此题到我的题库，标为必测").click().run()
         self.assertFalse(app.exception)
-        self.assertEqual(app.sidebar.radio[0].value, "我的题库")
+        self.assertEqual(app.session_state["workspace_page"], "我的题库")
         self.assertEqual(item(app.text_input, "题号").value, "HW-04-回归")
         self.assertTrue(item(app.checkbox, "标为必测题").value)
 

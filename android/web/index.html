@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#f1f5f9">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; form-action 'none'; base-uri 'none'">
+  <title>AI Eval Lab</title>
+  <link rel="stylesheet" href="style.css">
+  <script defer src="seed.js"></script>
+  <script defer src="core.js"></script>
+  <script defer src="app.js"></script>
+</head>
+<body>
+  <div class="app">
+    <header class="bar"><span class="mark" aria-hidden="true">↗</span><span>AI Eval Lab</span></header>
+    <main id="screen"></main>
+    <div id="notice" class="notice" role="status" hidden></div>
+    <nav aria-label="工作台">
+      <button type="button" data-page="eval">评测</button>
+      <button type="button" data-page="bank">题库</button>
+      <button type="button" data-page="history">历史</button>
+      <button type="button" data-page="camera">设备</button>
+    </nav>
+    <input id="browser-file" type="file" accept=".csv,.jsonl" hidden>
+  </div>
+</body>
+</html>

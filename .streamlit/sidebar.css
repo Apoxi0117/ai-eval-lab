@@ -1,0 +1,94 @@
+[data-testid="stSidebar"] .st-key-workspace_navigation {
+  --nav-accent: #4385bf;
+  gap: .8rem;
+}
+
+[data-testid="stSidebar"] .workspace-title {
+  margin: 0;
+  padding: 0;
+  font-size: 1.25rem;
+  font-weight: 700;
+  line-height: 1.4;
+}
+
+[data-testid="stSidebar"] .workspace-group-title {
+  margin: 0;
+  padding: 0 .65rem;
+  color: color-mix(in srgb, currentColor 75%, transparent);
+  font-size: .75rem;
+  font-weight: 650;
+  line-height: 1.55;
+}
+
+[data-testid="stSidebar"] [class*="st-key-workspace_group_"] {
+  gap: .18rem;
+}
+
+[data-testid="stSidebar"] .st-key-workspace_navigation button {
+  justify-content: flex-start;
+  min-height: 2.75rem;
+  padding: .45rem .65rem .45rem 2.3rem;
+  border: 1px solid transparent;
+  border-radius: .5rem;
+  background: transparent;
+  color: inherit;
+  font-size: .9rem;
+  text-align: left;
+  transition: background-color 120ms ease, border-color 120ms ease;
+}
+
+[data-testid="stSidebar"] .st-key-workspace_navigation [class*="st-key-nav_"] {
+  position: relative;
+}
+
+[data-testid="stSidebar"] .st-key-workspace_navigation [class*="st-key-nav_"]::before {
+  position: absolute;
+  z-index: 1;
+  top: 50%;
+  inset-inline-start: .7rem;
+  translate: 0 -50%;
+  pointer-events: none;
+  content: var(--workspace-icon) / "";
+  font: normal 1.15rem/1 "Material Symbols Rounded";
+}
+
+.st-key-nav_api { --workspace-icon: "play_circle"; }
+.st-key-nav_file { --workspace-icon: "upload_file"; }
+.st-key-nav_pair { --workspace-icon: "compare_arrows"; }
+.st-key-nav_demo { --workspace-icon: "science"; }
+.st-key-nav_bank { --workspace-icon: "folder_open"; }
+.st-key-nav_history { --workspace-icon: "history"; }
+.st-key-nav_camera { --workspace-icon: "videocam"; }
+
+[data-testid="stSidebar"] .st-key-workspace_navigation button:hover {
+  background: color-mix(in srgb, currentColor 7%, transparent);
+  color: inherit;
+}
+
+[data-testid="stSidebar"] .st-key-workspace_navigation button[data-testid="stBaseButton-primary"] {
+  border-color: color-mix(in srgb, var(--nav-accent) 28%, transparent);
+  background: color-mix(in srgb, var(--nav-accent) 16%, transparent);
+  box-shadow: inset 3px 0 var(--nav-accent);
+  font-weight: 650;
+}
+
+[data-testid="stSidebar"] .st-key-workspace_navigation button:focus-visible {
+  outline: 2px solid var(--nav-accent);
+  outline-offset: -2px;
+}
+
+[data-testid="stSidebar"] .st-key-workspace_settings {
+  padding-top: .8rem;
+  border-top: 1px solid color-mix(in srgb, currentColor 15%, transparent);
+  gap: .7rem;
+}
+
+[data-testid="stSidebar"] .st-key-workspace_settings .workspace-group-title {
+  padding-inline: 0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [data-testid="stSidebar"] .st-key-workspace_navigation button {
+    transition: none;
+  }
+}

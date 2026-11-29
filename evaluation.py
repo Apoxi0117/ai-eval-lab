@@ -203,7 +203,7 @@ def load_dataset(content, filename, default_model="未命名模型", *, question
         result["latency_ms"] = result["latency_ms"].astype(float)
     for name in QUESTION_FIELDS:
         if name in result:
-            result[name] = result[name].fillna(False if name == "required" else "")
+            result[name] = result[name].eq(True) if name == "required" else result[name].fillna("")
     return result
 
 
@@ -214,8 +214,9 @@ def normalize(text):
 def effective_rules(rows, rule, category_rules=None):
     if rule not in (EXACT, NORMALIZED):
         raise ValueError(f"Unknown rule: {rule}")
-    per_case = rows.get("score_rule", pd.Series("", index=rows.index, dtype=str))
-    return per_case.mask(per_case.eq("")).fillna(rows["category"].map(category_rules or {})).fillna(rule)
+    per_case = rows.get("score_rule", pd.Series("", index=rows.index, dtype="string")).astype("string")
+    per_category = rows["category"].map(category_rules or {}).astype("string")
+    return per_case.mask(per_case.eq("")).fillna(per_category).fillna(rule)
 
 
 def evaluate(rows, rule, category_rules=None):

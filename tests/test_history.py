@@ -94,7 +94,7 @@ class HistoryTests(unittest.TestCase):
             next(widget for widget in app.button if widget.label == "保存标注").click().run()
             self.assertFalse(app.exception)
             reopened = AppTest.from_file(str(APP_PATH)).run()
-            reopened.sidebar.radio[0].set_value("评测历史").run()
+            reopened.sidebar.button(key="nav_history").click().run()
             next(widget for widget in reopened.selectbox if widget.label == "选择样本").set_value(1).run()
             self.assertFalse(reopened.exception)
             self.assertEqual(next(widget for widget in reopened.radio if widget.label == "要点 2").value, "满足")
@@ -107,7 +107,7 @@ class HistoryTests(unittest.TestCase):
         store.save(snapshot("after", {"001": "是", "002": "否", "003": None}), {})
         with patch.dict(os.environ, {"AI_EVAL_LAB_DB": str(self.path)}):
             app = AppTest.from_file(str(APP_PATH)).run()
-            app.sidebar.radio[0].set_value("评测历史").run()
+            app.sidebar.button(key="nav_history").click().run()
             self.assertFalse(app.exception)
             metrics = {widget.label: widget.value for widget in app.metric}
             self.assertEqual(metrics["可比题数"], "2")

@@ -17,14 +17,13 @@ from evaluation import (
     QUESTION_FIELDS, DatasetError, attach_reviews, badcase_counts, compare_models,
     effective_rules, evaluate, export_csv, failure_mask, grouped_summary, load_dataset, summarize,
 )
-from lab_pages import BANK_MODE, CAMERA_MODE, ALERT_LABELS, question_frame, show_camera, show_question_bank, start_badcase_question
+from lab_pages import ALERT_LABELS, question_frame, show_camera, show_question_bank, start_badcase_question
 from release_report import build_report, report_markdown
 from run_history import COMPARABLE, IMPROVED, REGRESSED, UNCHANGED, RunStore, Snapshot, compare_runs
+from sidebar import API_MODE, BANK_MODE, CAMERA_MODE, DEMO_MODE, FILE_MODE, HISTORY_MODE, open_workspace, show_navigation, show_rule
 
 
 DEMO_FILE = Path(__file__).parent / "data" / "hardware_assistant_demo.jsonl"
-API_MODE = "API 自动评测"
-HISTORY_MODE = "评测历史"
 RULES = {EXACT: "Exact match · 逐字匹配", NORMALIZED: "Normalized match · 规范化匹配"}
 ALL = "全部样本"
 FAILURES = "规则、语义或设备失败"
@@ -65,48 +64,58 @@ def read_upload(upload, default_model="未命名模型"):
 
 
 def select_data(mode):
-    with st.sidebar:
-        if mode == "内置演示":
-            content = DEMO_FILE.read_bytes()
-            return parse_file(content, DEMO_FILE.name), ("demo", sha256(content).hexdigest())
-        if mode == "导入单个文件":
+    if mode == DEMO_MODE:
+        content = DEMO_FILE.read_bytes()
+        return parse_file(content, DEMO_FILE.name), ("demo", sha256(content).hexdigest())
+    if mode == FILE_MODE:
+        st.subheader("导入单个文件")
+        st.caption("上传包含 id、input、expected、actual 的 CSV 或 JSONL 文件。")
+        with st.container(border=True):
             upload = st.file_uploader("上传测试集", type=["jsonl", "csv"])
-            if upload is None:
-                st.info("上传带有 id、input、expected、actual 字段的 CSV 或 JSONL。")
-                st.stop()
-            return read_upload(upload), ("one", sha256(upload.getvalue()).hexdigest())
-        first = st.file_uploader("上传模型 A 的输出", type=["jsonl", "csv"], key="file_a")
-        name_a = st.text_input("模型 A 名称", "模型 A").strip()
-        second = st.file_uploader("上传模型 B 的输出", type=["jsonl", "csv"], key="file_b")
-        name_b = st.text_input("模型 B 名称", "模型 B").strip()
-        if first is None or second is None:
-            st.info("分别上传两个模型的输出，使用相同的样本 ID 对齐同题。")
+        if upload is None:
             st.stop()
-        if not name_a or not name_b or name_a == name_b:
-            raise DatasetError("请为两个文件填写不同的非空模型名称。")
-        frames = []
-        for upload, label in ((first, name_a), (second, name_b)):
-            frame = read_upload(upload, label)
-            if frame["model"].nunique() != 1:
-                raise DatasetError(f"{upload.name} 含多个模型。请使用单文件模式或拆成单模型文件。")
-            frames.append(frame.assign(model=label))
-        fingerprint = (
-            "two", name_a, name_b, sha256(first.getvalue()).hexdigest(),
-            sha256(second.getvalue()).hexdigest(),
-        )
-        return pd.concat(frames, ignore_index=True), fingerprint
+        return read_upload(upload), ("one", sha256(upload.getvalue()).hexdigest())
+
+    st.subheader("比较两个文件")
+    st.caption("分别上传两个模型的输出。使用相同的样本 ID 对齐同一道题。")
+    left, right = st.columns(2)
+    with left.container(border=True):
+        st.markdown("**模型 A**")
+        name_a = st.text_input("模型 A 名称", "模型 A").strip()
+        first = st.file_uploader("上传模型 A 的输出", type=["jsonl", "csv"], key="file_a")
+    with right.container(border=True):
+        st.markdown("**模型 B**")
+        name_b = st.text_input("模型 B 名称", "模型 B").strip()
+        second = st.file_uploader("上传模型 B 的输出", type=["jsonl", "csv"], key="file_b")
+    if first is None or second is None:
+        st.stop()
+    if not name_a or not name_b or name_a == name_b:
+        raise DatasetError("请为两个文件填写不同的非空模型名称。")
+    frames = []
+    for upload, label in ((first, name_a), (second, name_b)):
+        frame = read_upload(upload, label)
+        if frame["model"].nunique() != 1:
+            raise DatasetError(f"{upload.name} 含多个模型。请使用单文件模式或拆成单模型文件。")
+        frames.append(frame.assign(model=label))
+    fingerprint = (
+        "two", name_a, name_b, sha256(first.getvalue()).hexdigest(),
+        sha256(second.getvalue()).hexdigest(),
+    )
+    return pd.concat(frames, ignore_index=True), fingerprint
 
 
 def show_table(rows):
     st.dataframe(rows.rename(columns=TABLE_LABELS), hide_index=True, use_container_width=True)
 
 
-def select_category_rules(questions):
+def select_category_rules(questions, settings):
+    if questions is None or questions.empty:
+        return {}
     options = {"": "沿用默认规则", **RULES}
     selected = {}
-    with st.sidebar.expander("按场景设置规则"):
+    with settings.expander("按场景设置规则"):
         st.caption("题目自带规则优先，其次使用场景规则，最后用默认规则。")
-        for category in sorted(questions["category"].unique()) if questions is not None else []:
+        for category in sorted(questions["category"].unique()):
             rule = st.selectbox(category, tuple(options), format_func=options.get, key=f"scene_{category}")
             if rule:
                 selected[category] = rule
@@ -119,7 +128,7 @@ def make_snapshot(run_id, source, config, plan, rows, failures):
     plan = plan.assign(rule=effective_rules(plan, default, overrides))
     for column in QUESTION_FIELDS:
         if column in plan:
-            plan[column] = plan[column].fillna(False if column == "required" else "")
+            plan[column] = plan[column].eq(True) if column == "required" else plan[column].fillna("")
     return Snapshot(run_id, source, config, plan, scored, failures)
 
 
@@ -158,7 +167,7 @@ def api_target_inputs(slot, provider, fixed_model=None):
     return slot, provider, model, base_url, key
 
 
-def select_api_data(store, rule):
+def select_api_data(store, rule, settings):
     previous = st.session_state.get("api_run_snapshot")
     with st.expander("配置 API 自动评测", expanded=previous is None):
         sources = ("内置智能硬件题目", "上传题库文件", BANK_MODE)
@@ -179,7 +188,7 @@ def select_api_data(store, rule):
                 except DatasetError as exc:
                     st.error(str(exc))
         total = len(questions) if questions is not None else 0
-        overrides = select_category_rules(questions)
+        overrides = select_category_rules(questions, settings)
         left, right = st.columns(2)
         limit = left.number_input(
             "本次最多测试的题数", min_value=1, max_value=min(total or MAX_QUESTIONS, MAX_QUESTIONS),
@@ -476,7 +485,7 @@ def show_history_comparison(store, labels):
 
 def focus_history(run_id):
     st.session_state["history_focus"] = run_id
-    st.session_state["data_mode"] = HISTORY_MODE
+    open_workspace(HISTORY_MODE)
 
 
 def show_api_retry(store, snapshot, entries):
@@ -601,15 +610,7 @@ def main():
     st.set_page_config(page_title="AI Eval Lab", layout="wide")
     st.title("AI Eval Lab")
     st.caption("导入回答或通过 API 收集回答，检查规则通过率并复核失败样本。")
-    with st.sidebar:
-        st.header("评测设置")
-        mode = st.radio(
-            "数据来源", ("内置演示", "导入单个文件", "比较两个文件", API_MODE, BANK_MODE, HISTORY_MODE, CAMERA_MODE),
-            key="data_mode",
-        )
-        rule = st.radio("规则", (EXACT, NORMALIZED), format_func=RULES.get, key="rule",
-                        disabled=mode in (BANK_MODE, HISTORY_MODE, CAMERA_MODE))
-        st.caption("规范化规则处理 Unicode、大小写与空白。语义判断由人工标注。")
+    mode = show_navigation()
     store = RunStore()
     if st.session_state.pop("review_saved", False):
         st.toast("标注已保存")
@@ -624,9 +625,11 @@ def main():
         except (sqlite3.Error, OSError):
             st.error("无法读写本地题库或评测历史。请检查项目目录是否可读写。")
         return
+    settings = st.sidebar.container(key="workspace_settings")
+    rule = show_rule(settings)
     try:
         if mode == API_MODE:
-            api_snapshot, saved = select_api_data(store, rule)
+            api_snapshot, saved = select_api_data(store, rule, settings)
             dataset, plan = api_snapshot.rows, api_snapshot.plan
             dataset_key = ("api", api_snapshot.run_id)
             config = {**api_snapshot.config, "rule": rule}
@@ -637,7 +640,7 @@ def main():
             plan = dataset[["id", "input", "expected", "model", "category"]
                            + [name for name in QUESTION_FIELDS if name in dataset]]
             config = {
-                "rule": rule, "category_rules": select_category_rules(plan),
+                "rule": rule, "category_rules": select_category_rules(plan, settings),
                 "models": [{"name": model} for model in sorted(plan["model"].unique())],
             }
             failures = pd.DataFrame()
@@ -677,7 +680,7 @@ def main():
         st.session_state["reviews"][key] = values
         return True
 
-    with st.sidebar:
+    with settings.expander("筛选当前结果"):
         models = st.multiselect(
             "筛选模型", sorted(dataset["model"].unique()), key="model_filter", placeholder="全部模型"
         )

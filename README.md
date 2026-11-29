@@ -2,6 +2,21 @@
 
 一个本地运行的 AI 功能评测工具。用同一批题比较模型和版本，把 Badcase 加回题库，再用发布验收报告查看哪些问题修好了、哪些必测题还需要处理。
 
+## 下载应用
+
+从 [GitHub Releases](https://github.com/Apoxi0117/ai-eval-lab/releases/latest) 选择与你的设备对应的文件。
+
+| 版本 | 开始使用 |
+| --- | --- |
+| Windows 便携版（Windows 10/11 x64） | 下载 `AI-Eval-Lab-Windows-x64.zip`，完整解压后双击 `Start-AI-Eval-Lab.cmd`。程序会打开本机浏览器，使用期间保留启动窗口。 |
+| Android 版（Android 8.0+） | 下载 `AI-Eval-Lab-Android.apk`，从系统下载列表或文件管理器打开。按手机提示允许该来源安装应用。 |
+
+Windows 便携版自带 Python 和依赖。Android 版直接在手机上运行，提供演示、CSV/JSONL 导入、两文件对比、题库编辑、人工复核、历史、验收报告和虚拟摄像头。两端都可用 API 自动评测和补测未取得的回答，云端调用需要联网与相应的 API Key。Android 版的兼容 API 使用 HTTPS。
+
+Windows 的题库和历史存于 `%LOCALAPPDATA%\AI Eval Lab\history.sqlite3`。Android 的数据保存在应用内，清除应用数据或卸载前可通过 CSV 导出。设备间独立保存数据。
+
+## 快速体验
+
 无需 API Key 就可以体验。启动应用后选择「内置演示」，保存当前评测。在「评测历史 → 发布验收报告」选择演示模型 A，可看到虚拟摄像头的必测题 `HW-04` 未通过。打开「设备模拟器」，用同一个关提醒指令分别试在线和离线两种状态。
 
 ## MVP 验收条件
@@ -24,9 +39,9 @@
 | 设备模拟器 | 同一条开关提醒动作码可在虚拟摄像头上测试在线和离线行为。设备验收结果可进入发布报告。 |
 | 本地运行 | Windows PowerShell 能启动 Streamlit，内置示例可在不接入外部模型的情况下走完评测流程，自动化测试可复跑。 |
 
-## 在 Windows 上运行
+## 从源码运行
 
-在项目目录打开 PowerShell，使用 Python 3.8–3.11 执行以下命令。本项目在 Windows 的 Python 3.8 上验证。如果默认 Python 版本较新，可将首行的 `py` 改为 `py -3.11`。首次安装依赖需要联网。之后内置演示、文件导入和规则评测可离线使用，调用云端 API 需要联网。
+在项目目录打开 PowerShell，使用 Python 3.8–3.13 执行以下命令。首次安装依赖需要联网。之后内置演示、文件导入和规则评测可离线使用，调用云端 API 需要联网。
 
 ```powershell
 py -m venv .venv
@@ -40,9 +55,11 @@ py -m venv .venv
 .\.venv\Scripts\python.exe -m unittest discover -s tests -v
 ```
 
+Windows 便携版和 Android APK 的构建方式见 [打包说明](packaging/README.md)。
+
 ## 让程序自动向 AI 发题
 
-1. 左侧「数据来源」选择「API 自动评测」，题库选「内置智能硬件题目」。也可上传题库，CSV 或 JSONL 需要 `id`、`input`、`expected` 三个文本字段，`category` 可选。每个题号只写一行，回答由程序填充。
+1. 在左侧「运行评测」下打开「API 自动评测」，题库选「内置智能硬件题目」。也可上传题库，CSV 或 JSONL 需要 `id`、`input`、`expected` 三个文本字段，`category` 可选。每个题号只写一行，回答由程序填充。
 2. 首次使用可把题数设为 1，选一个模型，在服务商的控制台创建 API Key，然后填在页面的密码框里。模型 ID 默认使用预填值，也可以改成自己账户有权调用的模型。可参考 [OpenAI API 快速入门](https://developers.openai.com/api/docs/quickstart) 或 [DeepSeek API 快速入门](https://api-docs.deepseek.com/en/)。
 3. 点击「开始 API 评测」。程序按题库顺序发送题目，收到回答后自动用当前规则打分。选择两个模型会向它们发送相同的题目，结果可到「模型对比」查看。
 

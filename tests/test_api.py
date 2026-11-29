@@ -127,7 +127,7 @@ class ApiTests(unittest.TestCase):
         self.addCleanup(environment.stop)
         app_path = Path(__file__).resolve().parents[1] / "app.py"
         app = AppTest.from_file(str(app_path)).run()
-        app.sidebar.radio[0].set_value("API 自动评测").run()
+        app.sidebar.button(key="nav_api").click().run()
         with local_api() as (address, calls):
             app.selectbox[0].set_value(CUSTOM).run()
             app.number_input[0].set_value(1).run()
@@ -135,7 +135,7 @@ class ApiTests(unittest.TestCase):
             app.text_input[0].set_value(address)
             app.text_input[1].set_value("good")
             app.text_input(key=f"api_key_A_{CUSTOM}").set_value("fake-key")
-            app.button[0].click().run()
+            next(button for button in app.button if button.label == "开始 API 评测").click().run()
             self.assertFalse(app.exception)
             self.assertEqual(len(calls), 1)
             self.assertEqual(calls[0][1], "Bearer fake-key")
@@ -153,7 +153,7 @@ class ApiTests(unittest.TestCase):
             app.selectbox[0].set_value(CUSTOM).run()
             app.text_input[0].set_value(address)
             app.text_input[1].set_value("denied")
-            app.button[0].click().run()
+            next(button for button in app.button if button.label == "开始 API 评测").click().run()
             self.assertFalse(app.exception)
             self.assertEqual(len(calls), 2)
             failed = disk.list_runs()[0]

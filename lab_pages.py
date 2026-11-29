@@ -7,10 +7,9 @@ import streamlit as st
 from api_runner import QUESTION_COLUMNS
 from device_simulator import ACTIONS, RESULT_LABELS, CameraState, execute
 from evaluation import QUESTION_FIELDS, export_csv, load_dataset
+from sidebar import BANK_MODE, open_workspace
 
 
-BANK_MODE = "我的题库"
-CAMERA_MODE = "设备模拟器"
 DEVICE_MODES = ("不执行设备测试", "设备在线", "设备离线")
 ALERT_LABELS = {True: "开启", False: "关闭"}
 
@@ -21,7 +20,7 @@ def question_frame(questions):
     rows = pd.DataFrame(questions)
     for name in QUESTION_FIELDS:
         if name in rows:
-            rows[name] = rows[name].fillna(False if name == "required" else "")
+            rows[name] = rows[name].eq(True) if name == "required" else rows[name].fillna("")
     return rows
 
 
@@ -33,7 +32,7 @@ def start_badcase_question(row):
     fields["id"] = f"{fields['id']}-回归"
     st.session_state["bank_prefill"] = {"draft": uuid4().hex, "row": {**fields, "required": True}}
     st.session_state["bank_focus"] = ""
-    st.session_state["data_mode"] = BANK_MODE
+    open_workspace(BANK_MODE)
 
 
 def show_question_bank(store, demo_questions, rules):

@@ -6,3 +6,9 @@ __pycache__/
 .env.*
 .streamlit/secrets.toml
 *.sqlite3
+*.apk
+*.idsig
+*.keystore
+*.jks
+*.p12
+.release-signing/
