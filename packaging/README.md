@@ -4,13 +4,13 @@ Windows ZIP 和 Android APK 由同一仓库构建。打包输出目录请选在�
 
 ## Windows 便携版
 
-准备 Windows x64、PowerShell 和支持 `pip --python` 的构建用 Python（pip 22.3 或更新）。构建脚本会下载官方的 Python 3.13.12 可嵌入运行时并安装依赖。
+准备 Windows x64、PowerShell、Windows 自带的 .NET Framework C# 编译器和支持 `pip --python` 的构建用 Python（pip 22.3 或更新）。构建脚本下载 Python 3.13.12 可嵌入运行时，并打包评测依赖与 Qt WebEngine。
 
 ```powershell
 .\packaging\windows\Build-Windows.ps1 -OutputDirectory C:\Build\ai-eval-lab\windows
 ```
 
-在输出目录取得 `AI-Eval-Lab-Windows-x64.zip`。发布前请从该 ZIP 解压启动，检查内置演示、侧栏导航和文件上传。启动器支持 `--no-browser` 与 `--port`，方便本机验收。
+在输出目录取得 `AI-Eval-Lab-Windows-x64.zip`。完整解压后双击 `AI Eval Lab.exe`。发布前请检查独立窗口、内置演示、文件上传、报告另存为和关闭窗口后本地服务退出。`Start-AI-Eval-Lab.cmd` 支持 `--no-browser` 与 `--port`，可用于服务验收。
 
 ## Android APK
 

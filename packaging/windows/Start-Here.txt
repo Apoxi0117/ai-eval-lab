@@ -1,8 +1,8 @@
 AI Eval Lab · Windows 便携版
 
 1. 解压整个 ZIP，保留里面的文件夹结构。
-2. 双击 Start-AI-Eval-Lab.cmd。应用会打开默认浏览器。
-3. 使用期间保留启动窗口。按 Ctrl+C 或关闭窗口即可停止。
+2. 双击 AI Eval Lab.exe。应用会打开自己的窗口。
+3. 使用结束后关闭应用窗口，本地评测服务会一同停止。
 
 适用系统  Windows 10 或 Windows 11，64 位 Intel/AMD。
 首次启动自带 Python 和依赖。内置演示、题库和历史可离线使用。

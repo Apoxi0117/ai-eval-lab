@@ -20,6 +20,10 @@ CHECKPOINT_STATES = ("待判断", "满足", "缺失")
 PENDING = "待复核"
 ACCEPTED = "语义通过"
 REJECTED = "语义失败"
+PARTIAL = "部分满足"
+UNCERTAIN = "无法判断"
+SEMANTIC_REVIEW_OPTIONS = (PENDING, ACCEPTED, PARTIAL, REJECTED, UNCERTAIN)
+INCOMPLETE_REVIEWS = (PARTIAL, REJECTED)
 BADCASE_TYPES = (
     "意图识别错误", "参数提取错误", "模型幻觉", "工具调用错误", "指令执行失败", "上下文错误",
     "意图识别", "步骤错误或遗漏", "无依据陈述", "格式约束", "设备安全", "其他",
@@ -380,7 +384,7 @@ def attach_reviews(rows, reviews):
 def failure_mask(rows):
     devices = rows.get("device_pass", pd.Series(index=rows.index, dtype=object))
     judge = rows.get("judge_verdict", pd.Series(index=rows.index, dtype=object))
-    return ~rows["rule_pass"] | rows["semantic_review"].eq(REJECTED) | devices.eq(False) | judge.eq("fail")
+    return ~rows["rule_pass"] | rows["semantic_review"].isin(INCOMPLETE_REVIEWS) | devices.eq(False) | judge.eq("fail")
 
 
 def badcase_counts(rows):

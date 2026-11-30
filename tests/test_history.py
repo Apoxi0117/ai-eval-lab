@@ -90,7 +90,7 @@ class HistoryTests(unittest.TestCase):
             next(widget for widget in app.radio if widget.label == "人工语义判断").set_value(ACCEPTED)
             next(widget for widget in app.radio if widget.label == "要点 1").set_value("满足")
             next(widget for widget in app.radio if widget.label == "要点 2").set_value("满足")
-            next(widget for widget in app.text_input if widget.label == "复核备注").set_value("两步均有说明")
+            next(widget for widget in app.text_area if widget.label == "复核备注").set_value("两步均有说明")
             next(widget for widget in app.button if widget.label == "保存标注").click().run()
             self.assertFalse(app.exception)
             reopened = AppTest.from_file(str(APP_PATH)).run()
@@ -98,7 +98,7 @@ class HistoryTests(unittest.TestCase):
             next(widget for widget in reopened.selectbox if widget.label == "选择样本").set_value(1).run()
             self.assertFalse(reopened.exception)
             self.assertEqual(next(widget for widget in reopened.radio if widget.label == "要点 2").value, "满足")
-            self.assertEqual(next(widget for widget in reopened.text_input if widget.label == "复核备注").value,
+            self.assertEqual(next(widget for widget in reopened.text_area if widget.label == "复核备注").value,
                              "两步均有说明")
 
     def test_history_comparison_in_app(self):

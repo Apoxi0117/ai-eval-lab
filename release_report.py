@@ -1,6 +1,6 @@
 import json
 
-from evaluation import REJECTED
+from evaluation import PARTIAL, REJECTED, UNCERTAIN
 from run_history import ALIGN_FIELDS, model_records
 
 
@@ -16,6 +16,10 @@ def case_verdict(case, answer, error, review):
         return FAIL, "虚拟设备的指令或执行结果不符合预期"
     if review and review[0] == REJECTED:
         return FAIL, "人工判定语义失败"
+    if review and review[0] == PARTIAL:
+        return FAIL, "人工复核：部分满足，仍有要求未满足"
+    if review and review[0] == UNCERTAIN:
+        return PENDING, "人工复核：无法判断，待补证据"
     checks = json.loads(case.get("checkpoints") or "[]")
     if checks:
         labels = review[3] if review and len(review) > 3 else {}

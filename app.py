@@ -15,7 +15,8 @@ from api_runner import (
 )
 from device_simulator import RESULT_LABELS
 from evaluation import (
-    ACCEPTED, BADCASE_TYPES, CHECKPOINT_STATES, EXACT, NORMALIZED, PENDING, REJECTED,
+    ACCEPTED, BADCASE_TYPES, CHECKPOINT_STATES, EXACT, NORMALIZED, PARTIAL, REJECTED,
+    SEMANTIC_REVIEW_OPTIONS, UNCERTAIN,
     QUESTION_FIELDS, DatasetError, attach_reviews, badcase_counts, compare_models,
     effective_rules, evaluate, export_csv, export_jsonl, failure_mask, grouped_summary, load_dataset, summarize,
 )
@@ -29,12 +30,15 @@ from tool_eval import TOOL_CALL
 
 
 DEMO_FILE = Path(__file__).parent / "data" / "hardware_assistant_demo.jsonl"
+APP_ICON = Path(__file__).parent / "assets" / "ai-eval-lab.png"
 RULES = {EXACT: "Exact match · 逐字匹配", NORMALIZED: "Normalized match · 规范化匹配",
          TOOL_CALL: "Tool call · 工具名与参数"}
 ALL = "全部样本"
-FAILURES = "规则、人工、裁判或设备失败"
+FAILURES = "任何失败或部分满足"
 RULE_FAILURES = "仅筛选规则失败"
 HUMAN_FAILURES = "仅筛选语义失败"
+HUMAN_PARTIAL = "仅筛选部分满足"
+HUMAN_UNCERTAIN = "仅筛选无法判断"
 UNCLASSIFIED = "未标注"
 JUDGE_LABELS = {"pass": "通过", "fail": "失败", "uncertain": "不确定", "error": "调用或格式失败"}
 TABLE_LABELS = {
@@ -51,6 +55,49 @@ TABLE_LABELS = {
     "device_pass": "设备验收通过",
     "judge_verdict": "AI 裁判",
 }
+SAMPLE_TABLE_CSS = """
+<style>
+.sample-results {
+    --sample-bg: var(--st-background-color, var(--background-color, Canvas));
+    --sample-line: color-mix(in srgb, currentColor 16%, transparent);
+    max-block-size: 29rem;
+    overflow: auto;
+    border: 1px solid var(--sample-line);
+    border-radius: .625rem;
+}
+.sample-results table {
+    width: 100%;
+    min-width: 54rem;
+    border-collapse: separate;
+    border-spacing: 0;
+    font-size: .875rem;
+    line-height: 1.45;
+}
+.sample-results :is(th, td) {
+    padding: .65rem .8rem;
+    text-align: left;
+    vertical-align: top;
+    border-bottom: 1px solid var(--sample-line);
+    overflow-wrap: anywhere;
+}
+.sample-results th {
+    position: sticky;
+    top: 0;
+    z-index: 1;
+    white-space: nowrap;
+    font-weight: 600;
+    background: color-mix(in srgb, currentColor 8%, var(--sample-bg));
+}
+.sample-results :is(th, td) + :is(th, td) {
+    border-inline-start: 1px solid var(--sample-line);
+}
+.sample-results td:nth-child(2) { white-space: nowrap; }
+.sample-results tr:nth-child(even) td {
+    background: color-mix(in srgb, currentColor 3%, transparent);
+}
+.sample-results tr:last-child td { border-bottom: 0; }
+</style>
+"""
 
 
 @st.cache_data(show_spinner=False)
@@ -304,16 +351,16 @@ def show_breakdown(rows, key):
 def show_overview(rows):
     stats = summarize(rows)
     reviews = rows["semantic_review"].value_counts()
-    accepted, rejected = int(reviews.get(ACCEPTED, 0)), int(reviews.get(REJECTED, 0))
+    counts = {status: int(reviews.get(status, 0)) for status in (ACCEPTED, PARTIAL, REJECTED, UNCERTAIN)}
     columns = st.columns(5 if stats["measured"] else 4)
     columns[0].metric("样本数", stats["total"])
     columns[1].metric("规则通过率", f"{stats['pass_rate']:.1%}" if stats["total"] else "—")
     columns[2].metric("规则失败", stats["failed"])
-    columns[3].metric("人工已复核", f"{accepted + rejected} / {stats['total']}")
+    columns[3].metric("人工已复核", f"{sum(counts.values())} / {stats['total']}")
     if stats["measured"]:
         columns[4].metric("平均实测延迟", f"{stats['mean_latency_ms']:.1f} ms")
         st.caption(f"实测覆盖 {stats['measured']} / {stats['total']} 条。")
-    st.caption(f"人工语义通过 {accepted} 条 · 语义失败 {rejected} 条。")
+    st.caption("人工复核 · " + " · ".join(f"{status} {count} 条" for status, count in counts.items()))
     if rows.empty:
         return
     st.subheader("场景通过率")
@@ -426,7 +473,7 @@ def show_comparison(rows):
 def review_sample(rows, scope, save_review):
     if rows.empty:
         return
-    st.subheader("复核一条样本")
+    st.subheader("填写复核与 Badcase")
     index = st.selectbox(
         "选择样本", rows.index.tolist(), key=f"sample_selector_{scope}",
         format_func=lambda item: f"{rows.at[item, 'model']} / {rows.at[item, 'id']}",
@@ -468,9 +515,10 @@ def review_sample(rows, scope, save_review):
     key = (row["model"], row["id"])
     form_key = sha256(repr((scope, key)).encode("utf-8")).hexdigest()
     with st.form(f"review_{form_key}"):
-        statuses = (PENDING, ACCEPTED, REJECTED)
         status = st.radio(
-            "人工语义判断", statuses, index=statuses.index(row["semantic_review"]), horizontal=True
+            "人工语义判断", SEMANTIC_REVIEW_OPTIONS,
+            index=SEMANTIC_REVIEW_OPTIONS.index(row["semantic_review"]), horizontal=True,
+            help="部分满足表示还有要求未满足。无法判断表示已复核，但缺少证据。",
         )
         checked = {}
         points = json.loads(row.get("checkpoint_review") or "{}")
@@ -487,8 +535,14 @@ def review_sample(rows, scope, save_review):
             "Badcase 主因", types, index=types.index(row["badcase_type"]),
             format_func=lambda label: label or UNCLASSIFIED,
         )
-        note = st.text_input("复核备注", row["review_note"], max_chars=2000)
-        suggestion = st.text_input("人工优化建议", row.get("optimization_note", ""), max_chars=2000)
+        note = st.text_area(
+            "复核备注", row["review_note"], max_chars=2000,
+            placeholder="例如：模型返回空文本，未给出可评测的回答。",
+        )
+        suggestion = st.text_area(
+            "人工优化建议", row.get("optimization_note", ""), max_chars=2000,
+            placeholder="例如：调整 Prompt 后用这道题复测。",
+        )
         if st.form_submit_button("保存标注", type="primary"):
             values = (status, case_type, note, checked) if points else (status, case_type, note)
             if suggestion:
@@ -499,16 +553,17 @@ def review_sample(rows, scope, save_review):
 
 
 def show_cases(rows, scope_key, save_review, persisted):
-    st.subheader("筛选与导出")
+    st.subheader("筛选样本")
     left, right = st.columns(2)
-    scope = left.selectbox("样本范围", (ALL, FAILURES, RULE_FAILURES, HUMAN_FAILURES))
-    types = right.multiselect("Badcase 主因", (UNCLASSIFIED,) + BADCASE_TYPES, placeholder="全部主因")
+    semantic_scopes = {HUMAN_FAILURES: REJECTED, HUMAN_PARTIAL: PARTIAL, HUMAN_UNCERTAIN: UNCERTAIN}
+    scope = left.selectbox("样本范围", (ALL, FAILURES, RULE_FAILURES, *semantic_scopes))
+    types = right.multiselect("主因筛选", (UNCLASSIFIED,) + BADCASE_TYPES, placeholder="全部主因")
     if scope == FAILURES:
         rows = rows.loc[failure_mask(rows)]
     elif scope == RULE_FAILURES:
         rows = rows.loc[~rows["rule_pass"]]
-    elif scope == HUMAN_FAILURES:
-        rows = rows.loc[rows["semantic_review"].eq(REJECTED)]
+    elif scope in semantic_scopes:
+        rows = rows.loc[rows["semantic_review"].eq(semantic_scopes[scope])]
     labels = pd.Series([classification(row)[0] for row in rows.fillna("").to_dict("records")],
                        index=rows.index, dtype=str)
     if types:
@@ -518,16 +573,36 @@ def show_cases(rows, scope_key, save_review, persisted):
         return
     storage = "标注保存到本地历史。" if persisted else "标注保存在当前会话，可将整轮保存到历史。"
     st.caption(f"{len(rows)} 条样本 · {storage}")
+    review_sample(rows, scope_key, save_review)
+
+    st.subheader("样本列表与导出")
     columns = ["model", "id", "category", "rule", "rule_pass", "rule_reason", "semantic_review", "badcase_type"]
     if "device_pass" in rows:
         columns.append("device_pass")
     if "judge_verdict" in rows:
         columns.append("judge_verdict")
-    show_table(rows[columns])
+    page_size = 40
+    pages = (len(rows) + page_size - 1) // page_size
+    page = 1
+    if pages > 1:
+        pager, _ = st.columns([1, 3])
+        page = pager.selectbox("列表分页", range(1, pages + 1),
+                               format_func=lambda number: f"第 {number} 页，共 {pages} 页",
+                               key=f"sample_table_page_{scope_key}")
+    table = rows[columns].iloc[(page - 1) * page_size:page * page_size].copy()
+    for column in ("rule_pass", "device_pass"):
+        if column in table:
+            table[column] = table[column].map({True: "通过", False: "失败"})
+    table["rule"] = table["rule"].map({rule: label.split(" · ", 1)[-1] for rule, label in RULES.items()})
+    table["badcase_type"] = table["badcase_type"].replace("", UNCLASSIFIED)
+    if "judge_verdict" in table:
+        table["judge_verdict"] = table["judge_verdict"].map(JUDGE_LABELS)
+    html = table.rename(columns=TABLE_LABELS).to_html(index=False, escape=True, na_rep="—", border=0)
+    st.html(f'{SAMPLE_TABLE_CSS}<div class="sample-results" role="region" aria-label="样本结果表格" '
+            f'tabindex="0">{html}</div>')
     left, right = st.columns(2)
     left.download_button("下载当前结果 CSV", export_csv(rows), "ai_eval_results.csv", "text/csv")
     right.download_button("下载当前结果 JSONL", export_jsonl(rows), "ai_eval_results.jsonl", "application/x-ndjson")
-    review_sample(rows, scope_key, save_review)
 
 
 def persist_review(store, run_id, key, values):
@@ -704,7 +779,7 @@ def show_release(store, labels):
         st.caption(f"有 {report['comparable']} 题满足同题、同标准且两轮均有验收结论。")
     if report["omitted"]:
         st.warning("本轮题数上限未纳入的必测题 · " + "、".join(report["omitted"]))
-    st.caption("报告使用当前人工标注。配置了人工要点的题按要点验收，虚拟设备失败或人工语义失败会阻止该题通过。")
+    st.caption("报告使用当前人工标注。语义失败、部分满足或设备失败时本题不通过。无法判断时列为待补证据。")
     show_table(pd.DataFrame(report["rows"]))
     rows = run.rows.loc[run.rows["model"].eq(model)] if not run.rows.empty else run.rows
     known = usage_summary(rows, int(run.plan["model"].eq(model).sum()))
@@ -855,7 +930,7 @@ def show_history(store):
 
 
 def main():
-    st.set_page_config(page_title="AI Eval Lab", layout="wide")
+    st.set_page_config(page_title="AI Eval Lab", page_icon=str(APP_ICON), layout="wide")
     st.title("AI Eval Lab")
     st.caption("导入回答或通过 API 收集回答，检查规则通过率并复核失败样本。")
     mode = show_navigation()

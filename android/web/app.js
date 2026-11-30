@@ -7,7 +7,7 @@
   const file = document.getElementById("browser-file");
   const notices = document.getElementById("notice");
   const desk = { page: "eval", rule: core.EXACT, importing: "", bankId: "", runId: "", model: "",
-    baseline: "", sample: "", busy: false, retry: false, pair: [], camera: null, bank: "", failuresOnly: false };
+    baseline: "", sample: "", busy: false, retry: false, pair: [], camera: null, bank: "", failuresOnly: false, reviewFilter: "" };
   const callbacks = new Map();
   const ruleNames = { exact_match: "逐字匹配", normalized_match: "规范化匹配", tool_call: "工具名与参数匹配" };
   const csvFields = ["id", "input", "expected", "actual", "category", "model", "required", "score_rule",
@@ -43,6 +43,9 @@
   function checked(value) { return value ? " checked" : ""; }
   function stat(value, label) { return '<div class="stat"><strong>' + escape(value) + "</strong><span>" + label + "</span></div>"; }
   function reviewKey(row, run) { return (run.reviews || {})[core.caseKey(row)] || {}; }
+  function failedAnswer(row, review) {
+    return !row.rule_pass || row.device_pass === false || ["语义失败", "部分满足"].includes(review.status);
+  }
   function choosePage(page) {
     desk.page = page;
     desk.retry = false;
@@ -156,8 +159,13 @@
     const model = models.includes(desk.model) ? desk.model : models[0];
     desk.model = model;
     const answers = run.answers.filter(row => row.model === model);
-    const choices = desk.failuresOnly ? answers.filter(row => !row.rule_pass || row.device_pass === false ||
-      reviewKey(row, run).status === "语义失败") : answers;
+    const reviewCounts = new Map(core.REVIEW_OPTIONS.map(status => [status, 0]));
+    const choices = answers.filter(row => {
+      const review = reviewKey(row, run);
+      const status = review.status || "待复核";
+      reviewCounts.set(status, (reviewCounts.get(status) || 0) + 1);
+      return (!desk.failuresOnly || failedAnswer(row, review)) && (!desk.reviewFilter || status === desk.reviewFilter);
+    });
     const baseline = runs.find(item => item.id === desk.baseline && item.id !== run.id);
     const baselineModel = baseline && (baseline.plan.some(row => row.model === model) ? model : baseline.plan[0].model);
     const report = core.report(run, model, baseline, baselineModel);
@@ -172,7 +180,7 @@
     const errors = new Map();
     answers.forEach(row => {
       const review = reviewKey(row, run);
-      if (row.rule_pass && row.device_pass !== false && review.status !== "语义失败" && !review.badcase) return;
+      if (!failedAnswer(row, review) && !review.badcase) return;
       const type = review.badcase || row.badcase_hint || (row.device_pass === false ? "指令执行失败" : "待分类");
       errors.set(type, (errors.get(type) || 0) + 1);
     });
@@ -194,7 +202,8 @@
       stat(completed + "/" + planned, "任务确认通过") +
       stat(answers.length - passed, "规则失败") + stat(latencies.length ? Math.round(latencies.reduce((n, row) => n + row.latency_ms, 0) / latencies.length) + " ms" : "—", "平均延迟") +
       stat(costs.length ? "$" + costs.reduce((n, row) => n + row.api_cost_usd, 0).toPrecision(5) : "—", "费用 · " + costs.length + "/" + answers.length + " 条有账单") +
-      '</div>' + (target && target.prompt ? '<details><summary>系统 Prompt</summary><pre>' + escape(target.prompt) + '</pre></details>' : "") +
+      '</div><small>人工复核 · ' + core.REVIEW_OPTIONS.slice(1).map(status => status + " " + reviewCounts.get(status) + " 条").join(" · ") +
+      '</small>' + (target && target.prompt ? '<details><summary>系统 Prompt</summary><pre>' + escape(target.prompt) + '</pre></details>' : "") +
       '<details><summary>场景覆盖与规则通过数</summary>' + Array.from(scenarios, ([category, count]) =>
         '<p>' + escape(category) + ' · ' + count[0] + '/' + count[1] + '</p>').join("") + '</details>' +
       (errors.size ? '<details><summary>Badcase 分布</summary>' + Array.from(errors, ([type, count]) =>
@@ -212,10 +221,12 @@
       stat(baseline ? report.regressions : "—", "退步") + '</div>' +
       (report.omitted.length ? '<p>未纳入的必测题 ' + escape(report.omitted.join("、")) + '</p>' : "") +
       '<details><summary>逐题验收结果</summary>' + report.details.map(item =>
-        '<p>' + escape(item.id + " · " + item.status + (item.change ? " · " + item.change : "")) + '</p>').join("") +
+        '<p>' + escape([item.id, item.status, item.reason, item.change].filter(Boolean).join(" · ")) + '</p>').join("") +
       '</details>' + action("report-export", "导出发布报告") + '</section>' +
       '<section class="panel"><h2>回答与复核</h2><label class="check"><input id="only-failures" type="checkbox"' +
-      checked(desk.failuresOnly) + '>只显示失败题</label><label>选择题目<select id="history-case">' +
+      checked(desk.failuresOnly) + '>只显示失败或部分满足</label><label>人工语义筛选<select id="review-filter">' +
+      option("", "全部结果", desk.reviewFilter) + options(core.REVIEW_OPTIONS, desk.reviewFilter) +
+      '</select></label><label>选择题目<select id="history-case">' +
       option("", "请选择题目", desk.sample) + choices.map(row => option(
         row.id, row.id + " · " + (row.rule_pass ? "规则通过" : "规则失败"), desk.sample)).join("") +
       '</select></label>' + (sample ? renderReview(run, sample) : "") + action("csv-export", "导出评测 CSV") +
@@ -230,7 +241,8 @@
       '</pre><p>' + escape(row.rule_reason + (row.device_result ? " · " + row.device_result : "")) +
       (row.latency_ms != null ? " · " + escape(row.latency_ms) + " ms" : "") +
       '</p><form id="review-form"><label>人工语义<select name="status">' + options(
-        ["待复核", "语义通过", "语义失败"], review.status || "待复核") + '</select></label>' +
+        core.REVIEW_OPTIONS, review.status || "待复核") + '</select></label>' +
+      '<small>部分满足表示还有要求未满足。无法判断表示已复核，但缺少证据。</small>' +
       row.checkpoints.map((point, index) => '<label>' + escape(point) + '<select name="point' + index + '">' +
         options(["待判断", "满足", "缺失"], (review.checks || {})[point] || "待判断") + '</select></label>').join("") +
       '<label>Badcase 分类<select name="badcase">' + option("", "未分类", review.badcase) +
@@ -274,6 +286,7 @@
     desk.runId = run.id;
     desk.model = desk.baseline = desk.sample = "";
     desk.failuresOnly = false;
+    desk.reviewFilter = "";
     choosePage("history");
   }
   function saveRun(source, plan, answers, failures, options) {
@@ -440,6 +453,7 @@
     if (element.id === "history-model") { desk.model = element.value; desk.sample = ""; render(); }
     if (element.id === "history-case") { desk.sample = element.value; render(); }
     if (element.id === "only-failures") { desk.failuresOnly = element.checked; desk.sample = ""; render(); }
+    if (element.id === "review-filter") { desk.reviewFilter = element.value; desk.sample = ""; render(); }
     if (element.id === "history-baseline") { desk.baseline = element.value; render(); }
     if (element.dataset.provider) {
       const slot = element.dataset.provider;
@@ -495,7 +509,7 @@
           const report = core.report(run, desk.model, baseline, model);
           const header = "# 发布验收报告\n\n" + report.decision + "\n\n";
           download("release-acceptance.md", "text/plain", header + report.details.map(
-            row => "- " + row.id.replace(/[\r\n]/g, " ") + " · " + row.status + (row.change ? " · " + row.change : "")).join("\n"));
+            row => "- " + [row.id.replace(/[\r\n]/g, " "), row.status, row.reason, row.change].filter(Boolean).join(" · ")).join("\n"));
         }
       }
     } catch (error) { window.showNotice(error.message); }

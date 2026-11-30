@@ -99,3 +99,15 @@ test("comparable repeated failures are distinguishable from unchanged passes", (
   const run = { plan: [row], answers: [core.score(row, core.EXACT, {})], rule: core.EXACT };
   assert.equal(core.report(run, "model", run, "model").details[0].change, "持续失败");
 });
+
+test("new manual review statuses override a passing rule with distinct release outcomes", () => {
+  const row = core.recordOf({ id: "001", input: "Q", expected: "A", actual: "A", model: "model", required: true }, false);
+  const run = { plan: [row], answers: [core.score(row, core.EXACT, {})], rule: core.EXACT, reviews: {} };
+  run.reviews[core.caseKey(row)] = { status: "部分满足" };
+  assert.equal(core.report(run, "model").decision, "暂缓发布");
+  run.reviews[core.caseKey(row)] = { status: "无法判断" };
+  const report = core.report(run, "model");
+  assert.equal(report.decision, "待补测");
+  assert.equal(report.pending, 1);
+  assert.match(report.details[0].reason, /待补证据/);
+});

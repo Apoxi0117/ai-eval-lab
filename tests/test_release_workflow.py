@@ -9,7 +9,7 @@ from streamlit.testing.v1 import AppTest
 
 from api_runner import CUSTOM, make_target, retry_api_batch, run_api_batch
 from device_simulator import CameraState, execute
-from evaluation import ACCEPTED, EXACT, REJECTED, DatasetError, evaluate, load_dataset
+from evaluation import ACCEPTED, EXACT, PARTIAL, REJECTED, UNCERTAIN, DatasetError, evaluate, load_dataset
 from release_report import build_report, report_markdown
 from run_history import RunStore, Snapshot
 from test_api import local_api, questions
@@ -88,6 +88,21 @@ class ReleaseWorkflowTests(unittest.TestCase):
         self.assertFalse(app.exception)
         self.assertEqual(self.store.list_questions()[0]["input"], "请关闭提醒")
         self.assertEqual(self.store.load("older").plan.iloc[0]["input"], "关闭提醒")
+
+    def test_incomplete_and_uncertain_reviews_override_passing_rule_for_release(self):
+        data = load_dataset(b"id,input,expected,required\n001,Q,A,true\n", "cases.csv", questions_only=True)
+        run = fixture_snapshot("current", data, ["A"])
+        self.store.save(run, {})
+        for label, decision, pending, reason in (
+            (PARTIAL, "暂缓发布", 0, "部分满足"),
+            (UNCERTAIN, "待补测", 1, "待补证据"),
+        ):
+            self.store.save_review(run.run_id, ("模型", "001"), (label, "", "人工核对"))
+            reviews = self.store.reviews(run.run_id)
+            self.assertEqual(reviews[("模型", "001")][0], label)
+            report = build_report(run, "模型", reviews)
+            self.assertEqual((report["decision"], report["required_passed"], report["pending_count"]), (decision, 0, pending))
+            self.assertIn(reason, report_markdown(report, run.run_id, "模型"))
 
     def test_retry_sends_only_unanswered_model_question_and_keeps_original_answer(self):
         data = questions()

@@ -4,6 +4,7 @@
   const BADCASES = ["意图识别错误", "参数提取错误", "模型幻觉", "工具调用错误", "指令执行失败", "上下文错误", "其他"];
   const ACTIONS = { ALERT_MOTION_ON: true, ALERT_MOTION_OFF: false };
   const PASS = "通过", FAIL = "失败", PENDING = "待补测";
+  const REVIEW_OPTIONS = ["待复核", "语义通过", "部分满足", "语义失败", "无法判断"];
   const SPACE = /[\u0009-\u000d\u001c-\u0020\u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+/g;
   const has = (object, key) => Object.prototype.hasOwnProperty.call(object, key);
 
@@ -233,7 +234,8 @@
   function verdict(question, answer, review) {
     if (!answer) return PENDING;
     if (question.device_test && !answer.device_pass) return FAIL;
-    if (review && review.status === "语义失败") return FAIL;
+    if (review && ["语义失败", "部分满足"].includes(review.status)) return FAIL;
+    if (review && review.status === "无法判断") return PENDING;
     if (question.checkpoints.length) {
       const checks = review && review.checks || {};
       if (question.checkpoints.some(point => checks[point] === "缺失")) return FAIL;
@@ -252,7 +254,10 @@
     const ids = new Set(plan.map(row => row.id));
     let regressions = 0, comparable = 0;
     const details = plan.map(item => {
-      const status = verdict(item, answers.get(caseKey(item)), reviews[caseKey(item)]);
+      const answer = answers.get(caseKey(item)), review = reviews[caseKey(item)];
+      const status = verdict(item, answer, review);
+      const reviewReasons = { 部分满足: "人工复核：部分满足", 无法判断: "人工复核：无法判断，待补证据" };
+      const reason = answer && (!item.device_test || answer.device_pass) && review ? reviewReasons[review.status] || "" : "";
       const prior = oldCases.get(item.id);
       let change = "";
       if (baseline && !prior) change = "基线无此题";
@@ -269,7 +274,7 @@
           if (change === "退步") regressions++;
         }
       }
-      return { id: item.id, category: item.category, required: item.required, status: status, change: change };
+      return { id: item.id, category: item.category, required: item.required, status, reason, change };
     });
     oldPlan.filter(item => item.required && !ids.has(item.id)).forEach(item => details.push(
       { id: item.id, category: item.category, required: true, status: PENDING, change: "本轮无此题" }
@@ -304,7 +309,7 @@
     return pairs;
   }
 
-  const core = { EXACT, NORMALIZED, TOOL, BADCASES, ACTIONS, normalize, execute, score, parseData, recordOf,
+  const core = { EXACT, NORMALIZED, TOOL, BADCASES, REVIEW_OPTIONS, ACTIONS, normalize, execute, score, parseData, recordOf,
     caseKey, targetOf, payloadFor, collect, report, csvExport, paired };
   if (typeof module === "object" && module.exports) module.exports = core;
   else root.LabCore = core;
