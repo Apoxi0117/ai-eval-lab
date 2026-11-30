@@ -6,7 +6,8 @@ import streamlit as st
 
 from api_runner import QUESTION_COLUMNS
 from device_simulator import ACTIONS, RESULT_LABELS, CameraState, execute
-from evaluation import QUESTION_FIELDS, export_csv, load_dataset
+from evaluation import DatasetError, QUESTION_FIELDS, export_csv, export_jsonl, load_dataset
+from example_sets import EXAMPLE_SETS, load_example_set
 from sidebar import BANK_MODE, open_workspace
 
 
@@ -37,18 +38,49 @@ def start_badcase_question(row):
 
 def show_question_bank(store, demo_questions, rules):
     st.subheader("我的题库")
-    st.caption("新增或修改这里的题目后，可在「API 自动评测」选择「我的题库」。历史记录保留各轮当时的题目。")
+    st.caption("建立可重复运行的测试集。历史记录保留评测当时的题目与评分标准。")
+    if "bank_collection_focus" in st.session_state:
+        st.session_state["bank_collection"] = st.session_state.pop("bank_collection_focus")
+    collection = st.selectbox("测试集", [""] + store.list_question_sets(),
+                              format_func=lambda value: value or "默认题库", key="bank_collection")
+    with st.expander("导入或新建测试集"):
+        with st.form("new_collection", enter_to_submit=False):
+            name = st.text_input("新测试集名称")
+            if st.form_submit_button("新建测试集"):
+                try:
+                    st.session_state["bank_collection_focus"] = store.create_question_set(name)
+                except ValueError as exc:
+                    st.error(str(exc))
+                else:
+                    st.rerun()
+        upload = st.file_uploader("CSV 或 JSONL 题库", type=["csv", "jsonl"], key="bank_bulk_upload")
+        if st.button("导入到当前测试集", disabled=upload is None):
+            try:
+                imported = load_dataset(upload.getvalue(), upload.name, questions_only=True)
+                count = store.add_questions(imported.to_dict("records"), collection)
+            except DatasetError as exc:
+                st.error(str(exc))
+            else:
+                st.success(f"已新增 {count} 道题，保留 {len(imported) - count} 道已有题。")
+        example = st.selectbox("场景样例", list(EXAMPLE_SETS))
+        if st.button("复制场景样例到当前测试集"):
+            st.success(f"已新增 {store.add_questions(load_example_set(example).to_dict('records'), collection)} 道题。")
     if st.button("复制内置智能硬件题目"):
-        count = store.add_questions(demo_questions.to_dict("records"))
+        count = store.add_questions(demo_questions.to_dict("records"), collection)
         st.success(f"新增 {count} 道题。相同题号的已有题目已保留。")
-    frame = question_frame(store.list_questions())
+    frame = question_frame(store.list_questions(collection))
     rows = {row["id"]: row for row in frame.to_dict("records")}
     if rows:
         display = frame[["id", "input", "category"]].assign(
             required=frame.get("required", False)
         ).rename(columns={"id": "题号", "input": "题目", "category": "场景", "required": "必测"})
-        st.dataframe(display, hide_index=True, use_container_width=True)
-        st.download_button("下载题库 CSV", export_csv(frame), "ai_eval_question_bank.csv", "text/csv")
+        scenes = sorted(frame["category"].unique())
+        selected = st.multiselect("按场景查看题目", scenes, placeholder="全部场景")
+        st.dataframe(display.loc[frame["category"].isin(selected)] if selected else display,
+                     hide_index=True, use_container_width=True)
+        left, right = st.columns(2)
+        left.download_button("下载题库 CSV", export_csv(frame), "ai_eval_question_bank.csv", "text/csv")
+        right.download_button("下载题库 JSONL", export_jsonl(frame), "ai_eval_question_bank.jsonl", "application/x-ndjson")
 
     if "bank_focus" in st.session_state:
         st.session_state["bank_selection"] = st.session_state.pop("bank_focus")
@@ -62,7 +94,7 @@ def show_question_bank(store, demo_questions, rules):
     checkpoints = json.loads(row.get("checkpoints") or "[]")
     points_text = row["checkpoints"] if any("|" in point for point in checkpoints) else " | ".join(checkpoints)
     defaults = 1 if config.get("online") else 2 if config else 0
-    with st.form(f"bank_question_{case_id or draft.get('draft', 'new')}", enter_to_submit=False):
+    with st.form(f"bank_question_{collection}_{case_id or draft.get('draft', 'new')}", enter_to_submit=False):
         case_number = st.text_input("题号", row.get("id", ""), disabled=bool(case_id))
         category = st.text_input("场景", row.get("category", ""))
         prompt = question_text("题目", row.get("input", ""))
@@ -73,6 +105,7 @@ def show_question_bank(store, demo_questions, rules):
                             format_func=options.get)
         points = st.text_input("人工检查要点", points_text,
                                placeholder="先解绑旧账号 | 再用新账号添加")
+        tools = st.text_input("工具定义 JSON（选填）", row.get("tools", ""))
         device_mode = st.selectbox("虚拟摄像头测试", DEVICE_MODES, index=defaults)
         start_alert = st.checkbox("虚拟摄像头的初始提醒开启", value=config.get("alert_before", True))
         st.caption("使用设备测试时，参考答案填 ALERT_MOTION_ON 或 ALERT_MOTION_OFF。离线时预期提醒保持原状。")
@@ -80,7 +113,7 @@ def show_question_bank(store, demo_questions, rules):
     if submitted:
         data = {
             "id": case_number, "input": prompt, "expected": expected, "category": category,
-            "required": required, "score_rule": rule, "checkpoints": points,
+            "required": required, "score_rule": rule, "checkpoints": points, "tools": tools.strip(),
         }
         if device_mode != DEVICE_MODES[0]:
             online = device_mode == DEVICE_MODES[1]
@@ -91,7 +124,7 @@ def show_question_bank(store, demo_questions, rules):
         try:
             verified = load_dataset(json.dumps(data).encode(), "题目.jsonl", questions_only=True)
             saved = verified.iloc[0].to_dict()
-            store.save_question(saved, update_id=case_id or None)
+            store.save_question(saved, update_id=case_id or None, collection=collection)
         except ValueError as exc:
             st.error(str(exc))
         else:
@@ -104,7 +137,7 @@ def show_question_bank(store, demo_questions, rules):
             st.caption("此操作从当前题库移除这道题。之前的评测记录仍保留该题。")
             confirm = st.checkbox("确认从我的题库移除", key=f"remove_{case_id}")
             if st.button("删除题目", disabled=not confirm):
-                store.delete_question(case_id)
+                store.delete_question(case_id, collection)
                 st.session_state["bank_focus"] = ""
                 st.session_state["bank_message"] = "题目已从当前题库删除。"
                 st.rerun()

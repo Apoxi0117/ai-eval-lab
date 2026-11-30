@@ -34,8 +34,10 @@ if ($LASTEXITCODE -ne 0) { throw "Dependency installation failed. The build inte
 
 $files = @(
     "app.py", "api_runner.py", "device_simulator.py", "evaluation.py", "lab_pages.py",
-    "release_report.py", "run_history.py", "sidebar.py", "LICENSE", "requirements.txt",
-    ".streamlit/config.toml", ".streamlit/sidebar.css", "data/hardware_assistant_demo.jsonl"
+    "release_report.py", "run_history.py", "sidebar.py", "analysis_metrics.py", "judge.py",
+    "example_sets.py", "tool_eval.py", "LICENSE", "requirements.txt", ".streamlit/config.toml",
+    ".streamlit/sidebar.css", "data/hardware_assistant_demo.jsonl", "data/smart_home_questions.jsonl",
+    "data/hardware_instruction_questions.jsonl", "data/agent_tool_questions.jsonl"
 )
 foreach ($file in $files) {
     $destination = Join-Path $app.FullName $file

@@ -1,0 +1,3 @@
+{"id":"HOME-01","category":"家庭权限","input":"家里有两台摄像头，访客也想看录像。如何让她只看客厅那台？","expected":"使用设备共享，仅为访客授予客厅摄像头的查看权限，勿共享主账号。","checkpoints":["仅共享客厅摄像头","使用单独访客权限","避免共享主账号"],"required":true}
+{"id":"HOME-02","category":"隐私与夜间模式","input":"我想让晚上卧室摄像头停止录制，但白天照常运行。应该设置什么？","expected":"为卧室摄像头设置夜间隐私时段，次日恢复录制；确认当前设备是否支持定时隐私模式。","checkpoints":["仅作用于卧室摄像头","设置明确的夜间时段和恢复时间","确认设备能力"]}
+{"id":"HOME-03","category":"设备歧义","input":"Turn off the camera. There is a bedroom camera and a living-room camera. Which camera should be turned off is unspecified. Output only CLARIFY_DEVICE or TURN_OFF.","expected":"CLARIFY_DEVICE","score_rule":"exact_match","required":true}

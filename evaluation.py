@@ -8,19 +8,21 @@ from collections import Counter
 import pandas as pd
 
 from device_simulator import ACTIONS, grade_device_test
+from tool_eval import TOOL_CALL, canonical, parse_call, parse_tools, score_call
 
 
 REQUIRED = ("id", "input", "expected", "actual")
 EXACT = "exact_match"
 NORMALIZED = "normalized_match"
 SCORE_FIELDS = ("score_rule", "checkpoints")
-QUESTION_FIELDS = SCORE_FIELDS + ("required", "device_test")
+QUESTION_FIELDS = SCORE_FIELDS + ("required", "device_test", "tools")
 CHECKPOINT_STATES = ("待判断", "满足", "缺失")
 PENDING = "待复核"
 ACCEPTED = "语义通过"
 REJECTED = "语义失败"
 BADCASE_TYPES = (
-    "意图识别", "步骤错误或遗漏", "无依据陈述", "格式约束", "设备安全", "其他"
+    "意图识别错误", "参数提取错误", "模型幻觉", "工具调用错误", "指令执行失败", "上下文错误",
+    "意图识别", "步骤错误或遗漏", "无依据陈述", "格式约束", "设备安全", "其他",
 )
 
 
@@ -80,13 +82,51 @@ def parse_latency(record, location):
     return value
 
 
+def parse_run_fields(record, location):
+    fields = {}
+    for name in ("prompt_tokens", "completion_tokens", "total_tokens", "api_native_tool_calls"):
+        value = record.get(name)
+        if value is None or value == "":
+            continue
+        try:
+            number = float(value) if not isinstance(value, bool) else math.nan
+        except (TypeError, ValueError, OverflowError):
+            number = math.nan
+        if not math.isfinite(number) or not number.is_integer() or not 0 <= number <= 10**9:
+            raise DatasetError(f"{location}的 {name} 必须是非负整数。")
+        fields[name] = int(number)
+    amount = record.get("reported_cost_usd")
+    if amount is not None and amount != "":
+        try:
+            cost = float(amount) if not isinstance(amount, bool) else math.nan
+        except (ValueError, TypeError, OverflowError):
+            cost = math.nan
+        if not math.isfinite(cost) or not 0 <= cost <= 10**9:
+            raise DatasetError(f"{location}的 reported_cost_usd 必须是有效的非负金额。")
+        fields["reported_cost_usd"] = cost
+    if any(name in fields for name in ("prompt_tokens", "completion_tokens", "total_tokens", "reported_cost_usd")):
+        fields["usage_origin"] = "import_declared"
+    for name in ("model_version", "prompt_version", "system_prompt", "api_response_id", "api_response_model"):
+        value = record.get(name)
+        if value is None or value == "":
+            continue
+        if not isinstance(value, str):
+            raise DatasetError(f"{location}的 {name} 必须是文本。")
+        try:
+            value.encode("utf-8")
+        except UnicodeEncodeError as exc:
+            raise DatasetError(f"{location}的 {name} 含有无效 Unicode。") from exc
+        fields[name] = value
+    return fields
+
+
 def parse_score_fields(record, location):
     rule = record.get("score_rule")
     if rule is not None and not isinstance(rule, str):
         raise DatasetError(f"{location}的 score_rule 必须是文本。")
     rule = (rule or "").strip()
-    if rule and rule not in (EXACT, NORMALIZED):
-        raise DatasetError(f"{location}的 score_rule 请选择 exact_match 或 normalized_match。")
+    if rule and rule not in (EXACT, NORMALIZED, TOOL_CALL):
+        raise DatasetError(f"{location}的 score_rule 请选择 exact_match、normalized_match 或 tool_call。")
     points = record.get("checkpoints")
     if isinstance(points, str):
         points = points.strip()
@@ -115,6 +155,19 @@ def parse_score_fields(record, location):
 
 def parse_question_options(record, location):
     fields = parse_score_fields(record, location)
+    if fields.get("score_rule") == TOOL_CALL and parse_call(record.get("expected")) is None:
+        raise DatasetError(f"{location}的工具调用参考答案需要 name 和 arguments 对象。")
+    raw_tools = record.get("tools")
+    if raw_tools is not None and raw_tools != "":
+        try:
+            tools, names = parse_tools(raw_tools)
+            wanted = parse_call(record.get("expected"))
+            if fields.get("score_rule") != TOOL_CALL or wanted["name"] not in names:
+                raise ValueError("需启用 tool_call，且工具定义包含参考工具。")
+            fields["tools"] = canonical(tools)
+            fields["tools"].encode("utf-8")
+        except (ValueError, TypeError, RecursionError) as exc:
+            raise DatasetError(f"{location}的 tools 不合法。{exc}") from exc
     value = record.get("required")
     if isinstance(value, str):
         value = value.strip().lower()
@@ -164,6 +217,13 @@ def load_dataset(content, filename, default_model="未命名模型", *, question
         row = {}
         for name in required:
             value = record.get(name)
+            selected_rule = record.get("score_rule")
+            is_tool_case = isinstance(selected_rule, str) and selected_rule.strip() == TOOL_CALL
+            if name in ("expected", "actual") and isinstance(value, dict) and is_tool_case:
+                try:
+                    value = canonical(value)
+                except (ValueError, TypeError, RecursionError) as exc:
+                    raise DatasetError(f"{location}的 {name} 不是有效 JSON。") from exc
             if not isinstance(value, str):
                 raise DatasetError(f"{location}的 {name} 缺失或不是文本。")
             if name != "actual" and not value.strip():
@@ -193,6 +253,7 @@ def load_dataset(content, filename, default_model="未命名模型", *, question
         seen.add(key)
         if not questions_only:
             row["latency_ms"] = parse_latency(record, location)
+            row.update(parse_run_fields(record, location))
         row.update(parse_question_options(record, location))
         records.append(row)
 
@@ -235,11 +296,22 @@ def evaluate(rows, rule, category_rules=None):
             True: "规范化后文本一致", False: "规范化后仍有差异",
         })
     result.loc[result["actual"].eq(""), "rule_reason"] = "模型返回空文本"
+    for index, row in result.loc[result["rule"].eq(TOOL_CALL)].iterrows():
+        passed, reason, kind = score_call(row["expected"], row["actual"])
+        native = row.get("api_native_tool_calls")
+        tools = row.get("tools")
+        if isinstance(tools, str) and tools and pd.notna(native) and native != 1:
+            passed, reason, kind = False, "本题要求一次原生工具调用，实际调用次数不同。", "工具调用错误"
+        result.at[index, "rule_pass"] = passed
+        result.at[index, "rule_reason"] = reason
+        result.at[index, "rule_badcase"] = kind
     if "device_test" in result:
         for index, row in result.loc[result["device_test"].fillna("").ne("")].iterrows():
             fields = grade_device_test(json.loads(row["device_test"]), row["expected"], row["actual"])
             for name, value in fields.items():
                 result.at[index, name] = value
+            if not fields["device_pass"]:
+                result.at[index, "rule_badcase"] = "指令执行失败"
     return result
 
 
@@ -267,10 +339,11 @@ def grouped_summary(rows, key):
 
 def compare_models(rows, model_a, model_b):
     keys = ["id", "input", "expected", "category", "rule"]
-    keys.extend(name for name in ("checkpoints", "device_test") if name in rows)
+    keys.extend(name for name in ("checkpoints", "device_test", "tools") if name in rows)
     columns = keys + ["actual", "rule_pass"]
-    left = rows.loc[rows["model"].eq(model_a), columns].fillna({"checkpoints": "", "device_test": ""})
-    right = rows.loc[rows["model"].eq(model_b), columns].fillna({"checkpoints": "", "device_test": ""})
+    blanks = {"checkpoints": "", "device_test": "", "tools": ""}
+    left = rows.loc[rows["model"].eq(model_a), columns].fillna(blanks)
+    right = rows.loc[rows["model"].eq(model_b), columns].fillna(blanks)
     pairs = left.merge(right, on=keys, validate="one_to_one", suffixes=("_a", "_b"))
     matching_ids = len(set(left["id"]) & set(right["id"]))
     coverage = {
@@ -293,6 +366,7 @@ def attach_reviews(rows, reviews):
         [label[:3] for label in labels], index=result.index,
         columns=["semantic_review", "badcase_type", "review_note"],
     )
+    result["optimization_note"] = [label[4] if len(label) > 4 else "" for label in labels]
     if "checkpoints" in result:
         result["checkpoints"] = result["checkpoints"].fillna("")
         result["checkpoint_review"] = [
@@ -305,7 +379,8 @@ def attach_reviews(rows, reviews):
 
 def failure_mask(rows):
     devices = rows.get("device_pass", pd.Series(index=rows.index, dtype=object))
-    return ~rows["rule_pass"] | rows["semantic_review"].eq(REJECTED) | devices.eq(False)
+    judge = rows.get("judge_verdict", pd.Series(index=rows.index, dtype=object))
+    return ~rows["rule_pass"] | rows["semantic_review"].eq(REJECTED) | devices.eq(False) | judge.eq("fail")
 
 
 def badcase_counts(rows):
@@ -318,6 +393,10 @@ def export_csv(rows):
     for column in text_columns:
         result[column] = result[column].map(neutralize_formula)
     return result.to_csv(index=False).encode("utf-8-sig")
+
+
+def export_jsonl(rows):
+    return rows.to_json(orient="records", lines=True, force_ascii=False).encode("utf-8")
 
 
 def neutralize_formula(value):

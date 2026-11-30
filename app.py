@@ -6,30 +6,37 @@ from uuid import uuid4
 
 import pandas as pd
 import streamlit as st
+import altair as alt
 
+from analysis_metrics import ORIGIN_LABELS, classification, coverage, error_distribution, origin, trend_point, usage_summary
 from api_runner import (
-    CUSTOM, MAX_QUESTIONS, PRESETS, QUESTION_COLUMNS, RETRY_LOCK, make_target,
-    pending_questions, retry_api_batch, run_api_batch,
+    CUSTOM, MAX_MODELS, MAX_QUESTIONS, OLLAMA, PRESETS, QUESTION_COLUMNS, RETRY_LOCK, make_target,
+    pending_questions, retry_api_batch, run_api_batch, target_config,
 )
 from device_simulator import RESULT_LABELS
 from evaluation import (
     ACCEPTED, BADCASE_TYPES, CHECKPOINT_STATES, EXACT, NORMALIZED, PENDING, REJECTED,
     QUESTION_FIELDS, DatasetError, attach_reviews, badcase_counts, compare_models,
-    effective_rules, evaluate, export_csv, failure_mask, grouped_summary, load_dataset, summarize,
+    effective_rules, evaluate, export_csv, export_jsonl, failure_mask, grouped_summary, load_dataset, summarize,
 )
+from example_sets import EXAMPLE_SETS, load_example_set
+from judge import JUDGE_LIMIT, attach_judgments, grade_rows
 from lab_pages import ALERT_LABELS, question_frame, show_camera, show_question_bank, start_badcase_question
 from release_report import build_report, report_markdown
-from run_history import COMPARABLE, IMPROVED, REGRESSED, UNCHANGED, RunStore, Snapshot, compare_runs
+from run_history import COMPARABLE, IMPROVED, REGRESSED, UNCHANGED, UNRESOLVED, RunStore, Snapshot, compare_runs
 from sidebar import API_MODE, BANK_MODE, CAMERA_MODE, DEMO_MODE, FILE_MODE, HISTORY_MODE, open_workspace, show_navigation, show_rule
+from tool_eval import TOOL_CALL
 
 
 DEMO_FILE = Path(__file__).parent / "data" / "hardware_assistant_demo.jsonl"
-RULES = {EXACT: "Exact match · 逐字匹配", NORMALIZED: "Normalized match · 规范化匹配"}
+RULES = {EXACT: "Exact match · 逐字匹配", NORMALIZED: "Normalized match · 规范化匹配",
+         TOOL_CALL: "Tool call · 工具名与参数"}
 ALL = "全部样本"
-FAILURES = "规则、语义或设备失败"
+FAILURES = "规则、人工、裁判或设备失败"
 RULE_FAILURES = "仅筛选规则失败"
 HUMAN_FAILURES = "仅筛选语义失败"
 UNCLASSIFIED = "未标注"
+JUDGE_LABELS = {"pass": "通过", "fail": "失败", "uncertain": "不确定", "error": "调用或格式失败"}
 TABLE_LABELS = {
     "id": "样本 ID", "model": "模型", "category": "场景", "input": "输入",
     "expected": "期望输出", "actual": "实际输出", "rule_pass": "规则通过",
@@ -42,6 +49,7 @@ TABLE_LABELS = {
     "old_result": "基线规则结果", "new_result": "新版规则结果",
     "required": "必测", "verdict": "验收结果", "reason": "判定依据", "comparison": "与基线对比",
     "device_pass": "设备验收通过",
+    "judge_verdict": "AI 裁判",
 }
 
 
@@ -111,7 +119,7 @@ def show_table(rows):
 def select_category_rules(questions, settings):
     if questions is None or questions.empty:
         return {}
-    options = {"": "沿用默认规则", **RULES}
+    options = {"": "沿用默认规则", EXACT: RULES[EXACT], NORMALIZED: RULES[NORMALIZED]}
     selected = {}
     with settings.expander("按场景设置规则"):
         st.caption("题目自带规则优先，其次使用场景规则，最后用默认规则。")
@@ -125,6 +133,11 @@ def select_category_rules(questions, settings):
 def make_snapshot(run_id, source, config, plan, rows, failures):
     default, overrides = config["rule"], config["category_rules"]
     scored = evaluate(rows, default, overrides) if not rows.empty else rows
+    profiles = {profile["name"]: profile for profile in config.get("models", [])}
+    if not scored.empty:
+        for field in ("model_version", "prompt_version", "system_prompt"):
+            if any(profile.get(field) for profile in profiles.values()):
+                scored[field] = scored["model"].map(lambda name: profiles.get(name, {}).get(field, ""))
     plan = plan.assign(rule=effective_rules(plan, default, overrides))
     for column in QUESTION_FIELDS:
         if column in plan:
@@ -149,7 +162,7 @@ def show_api_failures(failures, expanded=False):
             st.download_button("下载 API 调用记录 CSV", export_csv(failures), "ai_eval_api_errors.csv", "text/csv")
 
 
-def api_target_inputs(slot, provider, fixed_model=None):
+def api_target_inputs(slot, provider, fixed_model=None, *, profile=None, edit_profile=False):
     base_url, default_model = PRESETS[provider]
     if provider == CUSTOM:
         base_url = st.text_input(
@@ -161,21 +174,35 @@ def api_target_inputs(slot, provider, fixed_model=None):
     model = st.text_input(
         f"模型 {slot} 的模型 ID", fixed_model or default_model, max_chars=200, disabled=fixed_model is not None,
     )
-    key = st.text_input(
-        f"模型 {slot} 的 API Key", type="password", autocomplete="off", key=f"api_key_{slot}_{provider}",
-    )
-    return slot, provider, model, base_url, key
+    key = ""
+    if provider != OLLAMA:
+        key = st.text_input(
+            f"模型 {slot} 的 API Key", type="password", autocomplete="off", key=f"api_key_{slot}_{provider}",
+        )
+    profile = profile or {}
+    system = profile.get("system_prompt", "")
+    prompt_version = profile.get("prompt_version", "")
+    model_version = profile.get("model_version", "")
+    if edit_profile:
+        system = st.text_area(f"模型 {slot} 的系统 Prompt", max_chars=8000, height=106)
+        prompt_version = st.text_input(f"模型 {slot} 的 Prompt 版本", max_chars=80)
+        model_version = st.text_input(f"模型 {slot} 的配置版本", max_chars=80)
+    return slot, provider, model, base_url, key, system, prompt_version, model_version
 
 
 def select_api_data(store, rule, settings):
     previous = st.session_state.get("api_run_snapshot")
     with st.expander("配置 API 自动评测", expanded=previous is None):
-        sources = ("内置智能硬件题目", "上传题库文件", BANK_MODE)
+        sources = ("内置智能硬件题目", "上传题库文件", BANK_MODE, *EXAMPLE_SETS)
         source = st.radio("题库来源", sources, horizontal=True)
         if source == sources[0]:
             questions = demo_questions()
+        elif source in EXAMPLE_SETS:
+            questions = load_example_set(source)
         elif source == BANK_MODE:
-            questions = question_frame(store.list_questions())
+            collection = st.selectbox("选择已保存的测试集", [""] + store.list_question_sets(),
+                                      format_func=lambda name: name or "默认题库")
+            questions = question_frame(store.list_questions(collection))
             if questions.empty:
                 st.info("请先到左侧「我的题库」新增题目，或复制内置智能硬件题目。")
         else:
@@ -190,29 +217,35 @@ def select_api_data(store, rule, settings):
         total = len(questions) if questions is not None else 0
         overrides = select_category_rules(questions, settings)
         left, right = st.columns(2)
+        start = right.number_input("从第几题开始", min_value=1, max_value=max(total, 1), value=1)
+        available = max(total - start + 1, 0)
         limit = left.number_input(
-            "本次最多测试的题数", min_value=1, max_value=min(total or MAX_QUESTIONS, MAX_QUESTIONS),
-            value=min(total or 3, 3),
+            "本次最多测试的题数", min_value=1, max_value=min(available or MAX_QUESTIONS, MAX_QUESTIONS),
+            value=min(available or 3, 3),
         )
-        count = right.radio("本次测试几个模型", (1, 2), horizontal=True)
-        providers = [left.selectbox("模型 A 的服务商", tuple(PRESETS))]
-        if count == 2:
-            providers.append(right.selectbox("模型 B 的服务商", tuple(PRESETS), index=1))
-        st.caption(f"将按题库顺序每个模型最多发 {limit} 道题，本次合计最多 {limit * count} 次请求。")
+        count = right.radio("本次测试几个模型", tuple(range(1, MAX_MODELS + 1)), horizontal=True)
+        slots = "ABCD"[:count]
+        provider_columns = st.columns(min(2, count))
+        providers = [provider_columns[index % len(provider_columns)].selectbox(
+            f"模型 {slot} 的服务商", tuple(PRESETS), index=1 if index == 1 else 0,
+        ) for index, slot in enumerate(slots)]
+        edit_profile = st.checkbox("为模型设置系统 Prompt 和版本")
+        st.caption(f"从第 {start} 题起，每个模型最多发 {limit} 道题，本次合计最多 {limit * count} 次请求。")
         st.caption("云端 API 可能收费。程序会发送题目文本，参考答案留在本机。")
-        chosen = questions.head(limit) if questions is not None else None
+        offset = start - 1
+        chosen = questions.iloc[offset:offset + limit] if questions is not None else None
         omitted = []
         if questions is not None and "required" in questions:
-            outside = questions.iloc[limit:]
+            outside = pd.concat([questions.iloc[:offset], questions.iloc[offset + limit:]])
             omitted = outside.loc[outside["required"], "id"].tolist()
             if omitted:
                 st.warning(f"题数上限之外还有 {len(omitted)} 道必测题，报告会标记为待补测。")
         with st.form("api_settings", enter_to_submit=False):
             inputs = []
-            columns = st.columns(count)
-            for column, slot, provider in zip(columns, ("A", "B"), providers):
-                with column:
-                    inputs.append(api_target_inputs(slot, provider))
+            columns = st.columns(min(count, 2))
+            for index, (slot, provider) in enumerate(zip(slots, providers)):
+                with columns[index % len(columns)]:
+                    inputs.append(api_target_inputs(slot, provider, edit_profile=edit_profile))
             output_tokens = st.number_input(
                 "每次回答的生成上限（tokens）", 128, 4096, 1024, step=128,
                 help="数值越大，模型可以生成的内容越长，部分模型的推理也占用这项额度。",
@@ -233,10 +266,12 @@ def select_api_data(store, rule, settings):
                     [chosen.assign(model=target.label) for target in targets], ignore_index=True
                 )
                 config = {
-                    "rule": rule, "category_rules": overrides, "question_source": source,
+                    "rule": rule, "category_rules": overrides, "question_source": (
+                        collection or "默认题库") if source == BANK_MODE else source,
+                    "data_origin": "api",
                     "output_tokens": output_tokens, "omitted_required": omitted,
-                    "models": [{"name": target.label, "provider": target.provider, "model_id": target.model}
-                               for target in targets],
+                    "question_range": [start, offset + len(chosen)], "bank_size": total,
+                    "models": [target_config(target) for target in targets],
                 }
                 snapshot = make_snapshot(uuid4().hex, API_MODE, config, plan, rows, failures)
                 previous = (snapshot, save_snapshot(store, snapshot, {}))
@@ -257,6 +292,12 @@ def show_breakdown(rows, key):
         table = table.drop(columns=["measured", "mean_latency_ms"])
     else:
         table["mean_latency_ms"] = table["mean_latency_ms"].round(1)
+    if key == "model" and "total_tokens" in rows:
+        usage = {name: usage_summary(group) for name, group in rows.groupby("model")}
+        table["Token（已知）"] = table["model"].map(lambda name: usage[name]["tokens"])
+        if any(info["cost_count"] for info in usage.values()):
+            table["金额 US$（已知）"] = table["model"].map(lambda name: usage[name]["reported_cost_usd"])
+            table["有费用记录数"] = table["model"].map(lambda name: usage[name]["cost_count"])
     show_table(table)
 
 
@@ -283,6 +324,64 @@ def show_overview(rows):
         show_table(pd.DataFrame(types.most_common(), columns=["Badcase 主因", "样本数"]))
 
 
+def usage_captions(metrics, label="模型"):
+    if metrics["token_count"]:
+        st.caption(f"{label}实测 Token {metrics['tokens']:,} · {metrics['token_count']}/{metrics['planned']} 项有用量。")
+    if metrics["cost_count"]:
+        source = "导入文件声明" if metrics["imported"] else "服务端报告"
+        st.caption(
+            f"{label}{source}金额 US$ {metrics['reported_cost_usd']:.8f} "
+            f"· {metrics['cost_count']}/{metrics['planned']} 项有金额。"
+        )
+    elif metrics["planned"]:
+        st.caption(f"{label}金额未返回。缺失费用不计为零。")
+
+
+def show_analysis(rows, plan):
+    detail = coverage(plan, rows)
+    if detail.empty:
+        return
+    totals = detail[["planned", "answered", "task_passed", "task_pending"]].sum()
+    planned = totals["planned"]
+    st.caption(
+        f"任务通过率 {totals['task_passed'] / planned:.1%}（{totals['task_passed']}/{planned} 项）"
+        f" · 已收到 {totals['answered']} 项 · {totals['task_pending']} 项待判定或补测。"
+    )
+    if "api_response_id" in rows or "total_tokens" in rows or "reported_cost_usd" in rows:
+        usage_captions(usage_summary(rows, planned))
+    if "judge_verdict" in rows:
+        judged = rows.loc[rows["judge_verdict"].ne("")]
+        if not judged.empty:
+            st.caption(f"裁判结论 · 通过 {judged['judge_verdict'].eq('pass').sum()} · "
+                       f"失败 {judged['judge_verdict'].eq('fail').sum()} · "
+                       f"待确认或失败调用 {judged['judge_verdict'].isin(['uncertain', 'error']).sum()}。")
+    col_a, col_b = st.columns(2)
+    with col_a:
+        st.subheader("测试场景覆盖")
+        grouped = detail.groupby("category")[["planned", "answered"]].sum().reset_index()
+        grouped = grouped.rename(columns={"planned": "计划", "answered": "收到回答"}).melt(
+            id_vars="category", var_name="状态", value_name="条数",
+        )
+        chart = alt.Chart(alt.Data(values=grouped.to_dict("records"))).mark_bar().encode(
+            y=alt.Y("category:N", title=None), x=alt.X("条数:Q", axis=alt.Axis(tickMinStep=1)),
+            yOffset="状态:N", color=alt.Color("状态:N", scale=alt.Scale(range=["#267899", "#83adbf"])),
+            tooltip=[alt.Tooltip("category:N", title="场景"), "状态:N", "条数:Q"],
+        ).properties(height=min(360, max(100, 32 * detail["category"].nunique())))
+        st.altair_chart(chart, use_container_width=True)
+    if not rows.empty:
+        with col_b:
+            st.subheader("Badcase 分布")
+            counts = error_distribution(rows)
+            if counts.empty:
+                st.caption("当前范围内没有识别到失败样本。")
+            else:
+                chart = alt.Chart(alt.Data(values=counts.to_dict("records"))).mark_bar().encode(
+                    y=alt.Y("类别:N", title=None, sort="-x"), x=alt.X("条数:Q", axis=alt.Axis(tickMinStep=1)),
+                    color="来源:N", tooltip=["类别:N", "来源:N", "条数:Q"],
+                ).properties(height=min(360, max(100, 32 * counts["类别"].nunique())))
+                st.altair_chart(chart, use_container_width=True)
+
+
 def show_comparison(rows):
     st.subheader("模型分组")
     st.caption("分组表包含各模型在当前范围的全部输出。向下查看同题对比。")
@@ -291,6 +390,13 @@ def show_comparison(rows):
     if len(models) < 2:
         return
     st.subheader("同题对比")
+    rates = grouped_summary(rows, "model")[["model", "pass_rate"]]
+    chart = alt.Chart(alt.Data(values=rates.to_dict("records"))).mark_bar(color="#267899").encode(
+        y=alt.Y("model:N", title=None), x=alt.X("pass_rate:Q", title="规则准确率",
+        axis=alt.Axis(format="%"), scale=alt.Scale(domain=[0, 1])),
+        tooltip=[alt.Tooltip("model:N", title="模型"), alt.Tooltip("pass_rate:Q", title="准确率", format=".1%")],
+    ).properties(height=min(340, max(100, 32 * len(rates))))
+    st.altair_chart(chart, use_container_width=True)
     left, right = st.columns(2)
     name_a = left.selectbox("基线模型", models)
     name_b = right.selectbox("待对比模型", [model for model in models if model != name_a])
@@ -337,6 +443,13 @@ def review_sample(rows, scope, save_review):
             st.code(repr(row[field]), language=None)
     verdict = "通过" if row["rule_pass"] else "失败"
     st.caption(f"{RULES[row['rule']]} · {verdict} · {row['rule_reason']}")
+    if pd.notna(row.get("rule_badcase")) and row.get("rule_badcase"):
+        st.caption(f"规则线索 · {row['rule_badcase']}")
+    if row.get("judge_verdict"):
+        st.caption(f"AI 裁判 · {JUDGE_LABELS[row['judge_verdict']]} · {row['judge_model']}")
+        st.text(row["judge_reason"])
+        if row["judge_suggestion"]:
+            st.text(f"裁判建议  {row['judge_suggestion']}")
     if pd.notna(row.get("device_result")):
         device_label = "通过" if row["device_pass"] else "失败"
         st.caption(f"虚拟摄像头验收 {device_label} · {RESULT_LABELS[row['device_result']]}"
@@ -375,8 +488,11 @@ def review_sample(rows, scope, save_review):
             format_func=lambda label: label or UNCLASSIFIED,
         )
         note = st.text_input("复核备注", row["review_note"], max_chars=2000)
+        suggestion = st.text_input("人工优化建议", row.get("optimization_note", ""), max_chars=2000)
         if st.form_submit_button("保存标注", type="primary"):
             values = (status, case_type, note, checked) if points else (status, case_type, note)
+            if suggestion:
+                values = (status, case_type, note, checked, suggestion)
             if save_review(key, values):
                 st.session_state["review_saved"] = True
                 st.rerun()
@@ -393,8 +509,10 @@ def show_cases(rows, scope_key, save_review, persisted):
         rows = rows.loc[~rows["rule_pass"]]
     elif scope == HUMAN_FAILURES:
         rows = rows.loc[rows["semantic_review"].eq(REJECTED)]
+    labels = pd.Series([classification(row)[0] for row in rows.fillna("").to_dict("records")],
+                       index=rows.index, dtype=str)
     if types:
-        rows = rows.loc[rows["badcase_type"].replace("", UNCLASSIFIED).isin(types)]
+        rows = rows.loc[labels.replace("待归类", UNCLASSIFIED).isin(types)]
     if rows.empty:
         st.info("当前筛选没有匹配样本。")
         return
@@ -403,8 +521,12 @@ def show_cases(rows, scope_key, save_review, persisted):
     columns = ["model", "id", "category", "rule", "rule_pass", "rule_reason", "semantic_review", "badcase_type"]
     if "device_pass" in rows:
         columns.append("device_pass")
+    if "judge_verdict" in rows:
+        columns.append("judge_verdict")
     show_table(rows[columns])
-    st.download_button("下载当前结果 CSV", export_csv(rows), "ai_eval_results.csv", "text/csv")
+    left, right = st.columns(2)
+    left.download_button("下载当前结果 CSV", export_csv(rows), "ai_eval_results.csv", "text/csv")
+    right.download_button("下载当前结果 JSONL", export_jsonl(rows), "ai_eval_results.jsonl", "application/x-ndjson")
     review_sample(rows, scope_key, save_review)
 
 
@@ -417,10 +539,11 @@ def persist_review(store, run_id, key, values):
     return True
 
 
-def show_results(rows, scope, save_review, persisted):
+def show_results(rows, scope, save_review, persisted, plan=None):
     overview, cases, comparison = st.tabs(("评测总览", "样本与 Badcase", "模型对比"))
     with overview:
         show_overview(rows)
+        show_analysis(rows, plan)
     with cases:
         show_cases(rows, scope, save_review, persisted)
     with comparison:
@@ -440,6 +563,15 @@ def run_label(entry):
     return f"{timestamp} · {entry['source']}{models} · {coverage} · {entry['run_id'][:8]}"
 
 
+def show_profile(snapshot, model):
+    record = next((item for item in snapshot.config.get("models", []) if item["name"] == model), {})
+    if record.get("model_version") or record.get("prompt_version"):
+        st.caption(f"配置 {record.get('model_version') or '未命名'} · Prompt {record.get('prompt_version') or '未命名'}")
+    if record.get("system_prompt"):
+        with st.expander("查看运行时的系统 Prompt"):
+            st.code(record["system_prompt"], language=None)
+
+
 def show_history_comparison(store, labels):
     if len(labels) < 2:
         st.info("保存两轮评测后，可以在这里逐题对比。")
@@ -452,9 +584,13 @@ def show_history_comparison(store, labels):
     old_model = left.selectbox("基线记录中的模型", sorted(baseline.plan["model"].unique()))
     new_model = right.selectbox("新版记录中的模型", sorted(candidate.plan["model"].unique()))
     changes = compare_runs(baseline, old_model, candidate, new_model)
-    summary = st.columns(4)
+    with left:
+        show_profile(baseline, old_model)
+    with right:
+        show_profile(candidate, new_model)
+    summary = st.columns(5)
     summary[0].metric("可比题数", sum(item["change"] in COMPARABLE for item in changes))
-    for column, status in zip(summary[1:], (IMPROVED, REGRESSED, UNCHANGED)):
+    for column, status in zip(summary[1:], (IMPROVED, REGRESSED, UNRESOLVED, UNCHANGED)):
         column.metric(status, sum(item["change"] == status for item in changes))
     st.caption("差异按保存时的规则结果计算。题目或评分标准变化、缺少回答的样本单独列出。")
     options = list(dict.fromkeys(item["change"] for item in changes))
@@ -513,7 +649,7 @@ def show_api_retry(store, snapshot, entries):
         st.caption(f"最多重新发 {total} 项，只补调用失败或未发送的题。成功取得的回答、标注和原始记录会保留。")
         with st.form(f"retry_{snapshot.run_id}", enter_to_submit=False):
             inputs = [
-                api_target_inputs(model["name"].split(" · ", 1)[0], model["provider"], model["model_id"])
+                api_target_inputs(model["name"].split(" · ", 1)[0], model["provider"], model["model_id"], profile=model)
                 for model in models
             ]
             submitted = st.form_submit_button("开始重试", type="primary")
@@ -570,10 +706,108 @@ def show_release(store, labels):
         st.warning("本轮题数上限未纳入的必测题 · " + "、".join(report["omitted"]))
     st.caption("报告使用当前人工标注。配置了人工要点的题按要点验收，虚拟设备失败或人工语义失败会阻止该题通过。")
     show_table(pd.DataFrame(report["rows"]))
+    rows = run.rows.loc[run.rows["model"].eq(model)] if not run.rows.empty else run.rows
+    known = usage_summary(rows, int(run.plan["model"].eq(model).sum()))
+    stats = summarize(rows) if not rows.empty else None
+    telemetry = {"数据来源": ORIGIN_LABELS[origin(run)]}
+    if stats:
+        telemetry["规则准确率"] = f"{stats['pass_rate']:.1%}（{stats['passed']}/{stats['total']} 条回答）"
+        if stats["measured"]:
+            telemetry["平均实测响应耗时"] = f"{stats['mean_latency_ms']:.1f} ms（{stats['measured']} 条）"
+    if known["token_count"]:
+        telemetry["模型实测 Token"] = f"{known['tokens']}（{known['token_count']}/{known['planned']} 项有用量）"
+    if known["cost_count"]:
+        price_label = "模型导入声明金额" if known["imported"] else "模型服务端报告金额"
+        telemetry[price_label] = (
+            f"US$ {known['reported_cost_usd']:.8f}（{known['cost_count']}/{known['planned']} 项有金额）"
+        )
+    else:
+        telemetry["模型服务端报告金额"] = "未返回"
+    usage_captions(known)
     st.download_button(
-        "下载发布验收报告", report_markdown(report, run_id, model, baseline_id, baseline_model).encode("utf-8"),
+        "下载发布验收报告", report_markdown(report, run_id, model, baseline_id, baseline_model, telemetry).encode("utf-8"),
         f"release_acceptance_{run_id[:8]}.md", "text/markdown",
     )
+
+
+def show_judge(store, snapshot):
+    if snapshot.rows.empty:
+        st.info("这轮还没有可供裁判检查的回答。")
+        return
+    st.subheader("AI 裁判")
+    st.caption("运行时会把题目、参考答案、检查要点和回答发送给所选服务。裁判结论用于辅助复核，发布验收继续使用人工和规则证据。")
+    model = st.selectbox("待评模型", sorted(snapshot.rows["model"].unique()))
+    rows = snapshot.rows.loc[snapshot.rows["model"].eq(model)]
+    scope = st.radio("评审范围", ("全部已收到回答", "规则或设备失败"), horizontal=True)
+    if scope == "规则或设备失败":
+        rows = rows.loc[failure_mask(attach_reviews(rows, {}))]
+    judgments = store.judgments(snapshot.run_id)
+    provider = st.selectbox("裁判服务商", tuple(PRESETS), index=list(PRESETS).index(OLLAMA))
+    with st.form(f"judge_settings_{snapshot.run_id}", enter_to_submit=False):
+        inputs = api_target_inputs("裁判", provider)
+        selected = st.multiselect("评审样本 ID", rows["id"].tolist(), default=rows["id"].head(3).tolist())
+        submit = st.form_submit_button("运行 AI 裁判", disabled=not len(rows), type="primary")
+    if submit:
+        try:
+            if not 1 <= len(selected) <= JUDGE_LIMIT:
+                raise ValueError(f"请选择 1 到 {JUDGE_LIMIT} 条回答。")
+            target = make_target(*inputs)
+            progress = st.progress(0.0, text="开始评审")
+            judged = grade_rows(rows.loc[rows["id"].isin(selected)], target,
+                                progress=lambda done, size: progress.progress(done / size, text=f"已评审 {done} / {size}"))
+            store.save_judgments(snapshot.run_id, judged)
+            st.rerun()
+        except ValueError as exc:
+            st.error(str(exc))
+    scored = attach_judgments(snapshot.rows, judgments)
+    scored = scored.loc[scored["judge_verdict"].ne("")]
+    if not scored.empty:
+        fields = ["model", "id", "judge_verdict", "judge_reason", "judge_category", "judge_suggestion", "judge_model"]
+        show_table(scored[fields].replace({"judge_verdict": JUDGE_LABELS}))
+        usage_captions(usage_summary(scored, prefix="judge_"), "裁判")
+        st.download_button("下载裁判结果 CSV", export_csv(scored), "ai_eval_judge.csv", "text/csv")
+
+
+@st.cache_data(show_spinner=False)
+def recent_trends(database, entries):
+    store = RunStore(database)
+    records = []
+    for run_id, created in entries:
+        run = store.load(run_id)
+        for model in run.plan["model"].unique():
+            records.append(trend_point(run, {"created_at": created}, model))
+    return pd.DataFrame(records)
+
+
+def show_trends(store, entries):
+    data = recent_trends(str(store.path), tuple((row["run_id"], row["created_at"]) for row in entries[:30]))
+    if data.empty:
+        return
+    st.caption("比较最近 30 轮。图中只并列题目、预期与评分标准完全相同的运行。选中单个来源以区分演示与实测。")
+    source = st.selectbox("趋势数据来源", sorted(data["数据来源"].unique()))
+    data = data.loc[data["数据来源"].eq(source)]
+    group = st.selectbox("同题组", list(dict.fromkeys(data["对比组"])))
+    timeline = data.loc[data["对比组"].eq(group)].copy()
+    timeline["时间（UTC）"] = pd.to_datetime(timeline.pop("时间"), utc=True).dt.tz_localize(None)
+    timeline["系列"] = timeline["模型"] + " · " + timeline["Prompt 版本"] + " · " + timeline["配置版本"]
+    if timeline["run_id"].nunique() > 1:
+        plotted = timeline.copy()
+        plotted["时间（UTC）"] = plotted["时间（UTC）"].dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+        for metric in ("规则准确率", "回答覆盖率"):
+            values = plotted.loc[plotted[metric].notna(), ["时间（UTC）", "系列", metric]].to_dict("records")
+            if not values:
+                continue
+            chart = alt.Chart(alt.Data(values=values)).mark_line(point=True).encode(
+                x=alt.X("时间（UTC）:T", title="时间（UTC）", scale=alt.Scale(type="utc")),
+                y=alt.Y(f"{metric}:Q", axis=alt.Axis(format="%"), scale=alt.Scale(domain=[0, 1])),
+                color="系列:N", tooltip=["时间（UTC）:T", "系列:N", alt.Tooltip(f"{metric}:Q", format=".1%")],
+            )
+            st.altair_chart(chart, use_container_width=True)
+    else:
+        st.caption("这个同题组当前只有一轮记录，复测后可看趋势。")
+    timeline = timeline.drop(columns=["run_id", "系列"])
+    show_table(timeline)
+    st.download_button("下载趋势 CSV", export_csv(timeline), "ai_eval_trends.csv", "text/csv")
 
 
 def show_history(store):
@@ -583,15 +817,20 @@ def show_history(store):
         st.info("API 运行自动保存。演示与导入可点击「保存当前评测到历史」。")
         return
     labels = {entry["run_id"]: run_label(entry) for entry in entries}
-    open_tab, diff_tab, release_tab = st.tabs(("查看记录", "对比两轮", "发布验收报告"))
+    open_tab, diff_tab, judge_tab, trend_tab, release_tab = st.tabs(
+        ("查看记录", "对比两轮", "AI 裁判", "表现趋势", "发布验收报告")
+    )
     with open_tab:
         if "history_focus" in st.session_state:
             st.session_state["history_open"] = st.session_state.pop("history_focus")
         run_id = st.selectbox("打开评测记录", list(labels), format_func=labels.get, key="history_open")
         snapshot = store.load(run_id)
-        st.caption(f"来源 {snapshot.source} · 默认规则 {RULES[snapshot.config['rule']]}。")
+        st.caption(f"{ORIGIN_LABELS[origin(snapshot)]} · {snapshot.source} · 默认规则 {RULES[snapshot.config['rule']]}。")
         if snapshot.config.get("output_tokens"):
             st.caption(f"题库 {snapshot.config['question_source']} · 生成上限 {snapshot.config['output_tokens']} tokens。")
+        if snapshot.config.get("question_range"):
+            start, end = snapshot.config["question_range"]
+            st.caption(f"运行范围为第 {start}–{end} 题，原题库共 {snapshot.config['bank_size']} 题。")
         overrides = snapshot.config.get("category_rules", {})
         if overrides:
             st.caption("场景规则 · " + "，".join(f"{category}（{RULES[rule]}）" for category, rule in overrides.items()))
@@ -599,9 +838,18 @@ def show_history(store):
         show_api_retry(store, snapshot, entries)
         if not snapshot.rows.empty:
             rows = attach_reviews(snapshot.rows, store.reviews(run_id))
-            show_results(rows, run_id, lambda key, values: persist_review(store, run_id, key, values), True)
+            judged = store.judgments(run_id)
+            if judged:
+                rows = attach_judgments(rows, judged)
+            show_results(rows, run_id, lambda key, values: persist_review(store, run_id, key, values), True, snapshot.plan)
+        else:
+            show_analysis(snapshot.rows, snapshot.plan)
     with diff_tab:
         show_history_comparison(store, labels)
+    with judge_tab:
+        show_judge(store, snapshot)
+    with trend_tab:
+        show_trends(store, entries)
     with release_tab:
         show_release(store, labels)
 
@@ -641,6 +889,7 @@ def main():
                            + [name for name in QUESTION_FIELDS if name in dataset]]
             config = {
                 "rule": rule, "category_rules": select_category_rules(plan, settings),
+                "data_origin": "demo" if mode == DEMO_MODE else "import",
                 "models": [{"name": model} for model in sorted(plan["model"].unique())],
             }
             failures = pd.DataFrame()
@@ -672,6 +921,7 @@ def main():
         except (sqlite3.Error, OSError):
             st.error("暂时无法读取本轮已保存的标注。")
     if dataset.empty:
+        show_analysis(dataset, plan)
         return
 
     def save_live_review(key, values):
@@ -689,11 +939,13 @@ def main():
         )
     if models:
         dataset = dataset.loc[dataset["model"].isin(models)]
+        plan = plan.loc[plan["model"].isin(models)]
     if categories:
         dataset = dataset.loc[dataset["category"].isin(categories)]
+        plan = plan.loc[plan["category"].isin(categories)]
     rows = attach_reviews(evaluate(dataset, rule, config["category_rules"]), reviews)
     scope = sha256(repr(view_key).encode("utf-8")).hexdigest()
-    show_results(rows, scope, save_live_review, bool(run_id))
+    show_results(rows, scope, save_live_review, bool(run_id), plan)
 
 
 if __name__ == "__main__":

@@ -66,3 +66,36 @@ test("release acceptance waits for checklist review and flags a comparable regre
   const after = Object.assign({}, before, { reviews: { [core.caseKey(question)]: { checks: { "要点": "缺失" } } } });
   assert.equal(core.report(after, "demo", before, "demo").regressions, 1);
 });
+
+test("shared tool scenarios preserve structured arguments and reject text in place of a native call", () => {
+  const source = fs.readFileSync(path.join(__dirname, "../../data/agent_tool_questions.jsonl"), "utf8");
+  const questions = core.parseData(source, "agent.jsonl", true);
+  const [native, , plain] = questions;
+  assert.equal(questions.length, 3);
+  assert.equal(core.score({ ...native, actual: native.expected, api_native_tool_calls: 0 }, core.EXACT, {}).rule_pass, false);
+  assert.equal(core.score({ ...native, actual: native.expected, api_native_tool_calls: 1 }, core.EXACT, {}).rule_pass, true);
+  assert.equal(core.score({ ...plain, actual: plain.expected, api_native_tool_calls: 0 }, core.EXACT, {}).rule_pass, true);
+  const exported = core.csvExport(questions, ["id", "input", "expected", "score_rule", "tools"]);
+  assert.deepEqual(core.parseData(exported, "agent.csv", true)[0].tools, native.tools);
+});
+
+test("API runs include a versioned prompt and optional tools, and distinguish zero cost from missing cost", async () => {
+  const target = core.targetOf("A", "OpenRouter", "model", "", "key");
+  target.prompt = "format-v1";
+  const row = { id: "001", input: "Q", expected: "A", model: target.name, tools: [{ type: "function" }] };
+  const result = await core.collect([row, { ...row, id: "002" }], [target], async (_, payload) => {
+    assert.deepEqual(payload.messages, [{ role: "system", content: "format-v1" }, { role: "user", content: "Q" }]);
+    assert.equal(payload.tools, row.tools);
+    return { actual: "text", tool_actual: "native", tool_calls: 1, total_tokens: 5, cost_usd: 0 };
+  });
+  assert.equal(result.answers[0].actual, "native");
+  assert.equal(result.answers[0].api_cost_usd, 0);
+  const missing = await core.collect([row], [target], async () => ({ actual: "text" }));
+  assert.equal(missing.answers[0].api_cost_usd, undefined);
+});
+
+test("comparable repeated failures are distinguishable from unchanged passes", () => {
+  const row = core.recordOf({ id: "001", input: "Q", expected: "A", actual: "B", model: "model" }, false);
+  const run = { plan: [row], answers: [core.score(row, core.EXACT, {})], rule: core.EXACT };
+  assert.equal(core.report(run, "model", run, "model").details[0].change, "持续失败");
+});

@@ -1,0 +1,14 @@
+{
+  "tool_protocol_cases": [
+    "AGENT-01"
+  ],
+  "received": [],
+  "failures": [
+    {
+      "model": "A · Ollama 本地 / llama3-8b:latest",
+      "id": "AGENT-01",
+      "status": "调用失败",
+      "error": "HTTP 400。请检查模型 ID、接口格式和请求参数。"
+    }
+  ]
+}

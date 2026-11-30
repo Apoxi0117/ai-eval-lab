@@ -55,7 +55,8 @@ def build_report(snapshot, model, reviews, baseline=None):
                 else:
                     comparable += 1
                     comparison = "退步" if (old_verdict, verdict) == (PASS, FAIL) else (
-                        "已修好" if (old_verdict, verdict) == (FAIL, PASS) else "结果相同"
+                        "已修好" if (old_verdict, verdict) == (FAIL, PASS)
+                        else "持续失败" if old_verdict == verdict == FAIL else "结果相同"
                     )
         rows.append({
             "id": case_id, "category": case["category"], "required": bool(case.get("required")),
@@ -88,7 +89,7 @@ def build_report(snapshot, model, reviews, baseline=None):
     }
 
 
-def report_markdown(report, run_id, model, baseline_id=None, baseline_model=None):
+def report_markdown(report, run_id, model, baseline_id=None, baseline_model=None, telemetry=None):
     def cell(value):
         return str(value).replace("\\", "\\\\").replace("|", "\\|").replace("\r", " ").replace("\n", " ")
 
@@ -99,6 +100,8 @@ def report_markdown(report, run_id, model, baseline_id=None, baseline_model=None
     ]
     if baseline_id:
         lines.append(f"- 基线 {cell(baseline_id)} · {cell(baseline_model)} · 可比 {report['comparable']} 题")
+    for label, value in (telemetry or {}).items():
+        lines.append(f"- {cell(label)} {cell(value)}")
     if report["omitted"]:
         lines.append("- 本轮未纳入必测题 " + "、".join(cell(case_id) for case_id in report["omitted"]))
     lines.extend(["", "| 题号 | 场景 | 必测 | 结果 | 依据 | 对比 |", "| --- | --- | --- | --- | --- | --- |"])

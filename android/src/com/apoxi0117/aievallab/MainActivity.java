@@ -166,19 +166,39 @@ public final class MainActivity extends Activity {
             try (InputStream input = connection.getInputStream()) {
                 response = readText(input);
             }
-            JSONArray choices = new JSONObject(response).getJSONArray("choices");
+            JSONObject bodyJson = new JSONObject(response);
+            JSONArray choices = bodyJson.getJSONArray("choices");
             JSONObject choice = choices.getJSONObject(0);
             JSONObject message = choice.getJSONObject("message");
-            if (!message.has("content") && !message.has("refusal")) {
+            JSONArray toolCalls = message.optJSONArray("tool_calls");
+            if (!message.has("content") && !message.has("refusal") && toolCalls == null) {
                 return failure("API 没有返回 Chat Completions 文本。", true);
             }
             Object answer = message.isNull("content") ? message.opt("refusal") : message.get("content");
             if (answer != null && answer != JSONObject.NULL && !(answer instanceof String)) {
                 return failure("API 返回的回答不是文本。", true);
             }
-            return new JSONObject().put("actual", answer == null || answer == JSONObject.NULL ? "" : answer)
+            JSONObject result = new JSONObject().put("actual", answer == null || answer == JSONObject.NULL ? "" : answer)
                     .put("reason", choice.optString("finish_reason", ""))
-                    .put("latency_ms", android.os.SystemClock.elapsedRealtime() - started);
+                    .put("latency_ms", android.os.SystemClock.elapsedRealtime() - started)
+                    .put("tool_calls", toolCalls == null ? 0 : toolCalls.length());
+            if (toolCalls != null && toolCalls.length() == 1) {
+                JSONObject call = toolCalls.getJSONObject(0).getJSONObject("function");
+                try {
+                    result.put("tool_actual", new JSONObject().put("name", call.getString("name"))
+                            .put("arguments", new JSONObject(call.getString("arguments"))).toString());
+                } catch (JSONException invalidCall) {
+                    result.put("tool_actual", "");
+                }
+            }
+            JSONObject usage = bodyJson.optJSONObject("usage");
+            if (usage != null) {
+                Object total = usage.opt("total_tokens");
+                Object cost = usage.opt("cost");
+                if (total instanceof Number && ((Number) total).longValue() >= 0) result.put("total_tokens", total);
+                if (cost instanceof Number && ((Number) cost).doubleValue() >= 0) result.put("cost_usd", cost);
+            }
+            return result;
         } finally {
             connection.disconnect();
         }

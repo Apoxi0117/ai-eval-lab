@@ -36,6 +36,18 @@ def local_api():
             ) == 1:
                 self.send_response(503)
                 answer = {}
+            elif model == "judge-good":
+                self.send_response(200)
+                content = json.dumps({
+                    "verdict": "fail", "reason": "缺少参考步骤", "category": "上下文错误", "suggestion": "补上设备 ID",
+                }, ensure_ascii=False)
+                answer = {"choices": [{"message": {"content": content}}], "usage": {"total_tokens": 17}}
+            elif model == "native-tool":
+                self.send_response(200)
+                answer = {"choices": [{"message": {"content": None, "tool_calls": [{
+                    "type": "function", "function": {"name": "get_device_status",
+                                                     "arguments": '{"device_id":"camera_living"}'},
+                }]}, "finish_reason": "tool_calls"}], "usage": {"prompt_tokens": 10, "total_tokens": 15}}
             else:
                 self.send_response(200)
                 content, reason = ("参考", "stop") if model in ("good", "retry-once") else ("不同回答", "length")
@@ -130,7 +142,7 @@ class ApiTests(unittest.TestCase):
         app.sidebar.button(key="nav_api").click().run()
         with local_api() as (address, calls):
             app.selectbox[0].set_value(CUSTOM).run()
-            app.number_input[0].set_value(1).run()
+            next(widget for widget in app.number_input if widget.label == "本次最多测试的题数").set_value(1).run()
             self.assertEqual(calls, [])
             app.text_input[0].set_value(address)
             app.text_input[1].set_value("good")

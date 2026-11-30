@@ -1,6 +1,7 @@
 (function (root) {
   "use strict";
-  const EXACT = "exact_match", NORMALIZED = "normalized_match";
+  const EXACT = "exact_match", NORMALIZED = "normalized_match", TOOL = "tool_call";
+  const BADCASES = ["意图识别错误", "参数提取错误", "模型幻觉", "工具调用错误", "指令执行失败", "上下文错误", "其他"];
   const ACTIONS = { ALERT_MOTION_ON: true, ALERT_MOTION_OFF: false };
   const PASS = "通过", FAIL = "失败", PENDING = "待补测";
   const SPACE = /[\u0009-\u000d\u001c-\u0020\u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+/g;
@@ -19,6 +20,16 @@
 
   function score(row, rule, casefold) {
     const applied = row.score_rule || rule;
+    if (applied === TOOL) {
+      const expected = JSON.parse(row.expected);
+      let actual;
+      try { actual = JSON.parse(row.actual); } catch (error) { actual = null; }
+      const validCount = !row.tools || row.api_native_tool_calls === undefined || row.api_native_tool_calls === 1;
+      const sameName = validCount && actual && actual.name === expected.name && Object.keys(actual).length === 2;
+      const match = Boolean(sameName && canonical(actual.arguments) === canonical(expected.arguments));
+      return { ...row, rule: applied, rule_pass: match, rule_reason: match ? "工具与参数一致" : "工具或参数不符合约定",
+        badcase_hint: match ? "" : sameName ? "参数提取错误" : "工具调用错误" };
+    }
     const exact = row.expected === row.actual;
     const match = applied === NORMALIZED
       ? normalize(row.expected, casefold) === normalize(row.actual, casefold) : exact;
@@ -36,6 +47,12 @@
       scored.device_alert_after = result.after;
     }
     return scored;
+  }
+
+  function canonical(value) {
+    if (!value || typeof value !== "object") return JSON.stringify(value);
+    if (Array.isArray(value)) return "[" + value.map(canonical).join(",") + "]";
+    return "{" + Object.keys(value).sort().map(key => JSON.stringify(key) + ":" + canonical(value[key])).join(",") + "}";
   }
 
   function csvRecords(text) {
@@ -81,6 +98,10 @@
     if (!item || typeof item !== "object" || Array.isArray(item)) throw new Error("每条记录需要是一个对象。");
     const result = {};
     for (const name of ["id", "input", "expected"]) {
+      if (name === "expected" && item.score_rule === TOOL && item.expected && typeof item.expected === "object") {
+        result.expected = JSON.stringify(item.expected);
+        continue;
+      }
       if (typeof item[name] !== "string" || !item[name].trim()) throw new Error("缺少非空文本字段 " + name + "。");
       result[name] = name === "id" ? item[name].trim() : item[name];
     }
@@ -91,7 +112,23 @@
     }
     result.required = [true, "true", "1"].includes(required);
     result.score_rule = typeof item.score_rule === "string" ? item.score_rule.trim() : "";
-    if (result.score_rule && ![EXACT, NORMALIZED].includes(result.score_rule)) throw new Error("单题匹配规则有误。");
+    if (result.score_rule && ![EXACT, NORMALIZED, TOOL].includes(result.score_rule)) throw new Error("单题匹配规则有误。");
+    if (result.score_rule === TOOL) {
+      const expected = typeof result.expected === "string" ? JSON.parse(result.expected) : result.expected;
+      if (!expected || typeof expected.name !== "string" || !expected.name || !expected.arguments ||
+          typeof expected.arguments !== "object" || Array.isArray(expected.arguments) || Object.keys(expected).length !== 2) {
+        throw new Error("工具题参考答案需包含工具名 name 与参数对象 arguments。");
+      }
+      result.expected = JSON.stringify(expected);
+      if (item.tools) {
+        const tools = typeof item.tools === "string" ? JSON.parse(item.tools) : item.tools;
+        if (!Array.isArray(tools) || !tools.length || tools.some(tool =>
+          !tool || tool.type !== "function" || !tool.function || typeof tool.function.name !== "string")) {
+          throw new Error("tools 需要是 OpenAI 兼容工具列表。");
+        }
+        result.tools = tools;
+      }
+    }
     let checks = item.checkpoints || [];
     if (typeof checks === "string") checks = checks.trim().startsWith("[") ? JSON.parse(checks) : checks.split("|");
     if (!Array.isArray(checks) || checks.some(point => typeof point !== "string" || !point.trim()) || checks.length > 10) {
@@ -108,8 +145,10 @@
       result.device_test = { online: test.online, alert_before: test.alert_before, alert_after: test.alert_after };
     }
     if (!questionsOnly) {
-      if (typeof item.actual !== "string") throw new Error("实际回答 actual 需要是文本。");
-      result.actual = item.actual;
+      if (typeof item.actual !== "string" && !(result.score_rule === TOOL && item.actual && typeof item.actual === "object")) {
+        throw new Error("实际回答 actual 需要是文本或工具调用对象。");
+      }
+      result.actual = typeof item.actual === "string" ? item.actual : JSON.stringify(item.actual);
       result.model = typeof item.model === "string" && item.model.trim() ? item.model.trim() : "未命名模型";
       const latency = item.latency_ms;
       if (latency !== null && latency !== undefined && latency !== "") {
@@ -148,7 +187,7 @@
   }
 
   function targetOf(slot, provider, model, base, key) {
-    const addresses = { OpenAI: "https://api.openai.com/v1", DeepSeek: "https://api.deepseek.com" };
+    const addresses = { OpenAI: "https://api.openai.com/v1", DeepSeek: "https://api.deepseek.com", OpenRouter: "https://openrouter.ai/api/v1" };
     const url = new URL(has(addresses, provider) ? addresses[provider] : base.trim());
     if (url.protocol !== "https:" || url.username || url.password || url.search || url.hash) {
       throw new Error("请填写不含凭据或参数的 HTTPS API 地址。");
@@ -160,10 +199,13 @@
       model: model.trim(), endpoint: url.toString(), key: key.trim() };
   }
 
-  function payloadFor(target, prompt) {
-    const request = { model: target.model, messages: [{ role: "user", content: prompt }], stream: false };
+  function payloadFor(target, prompt, tools) {
+    const messages = [{ role: "user", content: prompt }];
+    if (target.prompt) messages.unshift({ role: "system", content: target.prompt });
+    const request = { model: target.model, messages: messages, stream: false };
     request[target.provider === "OpenAI" ? "max_completion_tokens" : "max_tokens"] = 1024;
     if (target.provider === "DeepSeek") request.thinking = { type: "disabled" };
+    if (tools) { request.tools = tools; request.tool_choice = "auto"; }
     return request;
   }
 
@@ -175,11 +217,13 @@
       if (!target) throw new Error("模型配置和评测计划不一致。");
       if (stopped.has(item.model)) failures.push({ model: item.model, id: item.id, reason: "该模型前序调用中断。" });
       else {
-        const result = await call(target, payloadFor(target, item.input));
+        const result = await call(target, payloadFor(target, item.input, item.tools));
         if (result.error) {
           failures.push({ model: item.model, id: item.id, reason: result.error });
           if (result.stop) stopped.add(item.model);
-        } else answers.push(Object.assign({}, item, { actual: result.actual, latency_ms: result.latency_ms }));
+        } else answers.push({ ...item, actual: item.tools && result.tool_actual !== undefined ? result.tool_actual : result.actual,
+          latency_ms: result.latency_ms, api_native_tool_calls: result.tool_calls, api_total_tokens: result.total_tokens,
+          api_cost_usd: target.provider === "OpenRouter" && typeof result.cost_usd === "number" ? result.cost_usd : undefined });
       }
       if (progress) progress(++done, plan.length);
     }
@@ -213,7 +257,7 @@
       let change = "";
       if (baseline && !prior) change = "基线无此题";
       if (prior) {
-        const same = ["input", "expected", "category", "checkpoints", "device_test"].every(
+        const same = ["input", "expected", "category", "checkpoints", "device_test", "tools"].every(
           field => JSON.stringify(item[field]) === JSON.stringify(prior[field])
         ) && (item.score_rule || run.rule) === (prior.score_rule || baseline.rule);
         const oldStatus = verdict(prior, oldAnswers.get(caseKey(prior)), (baseline.reviews || {})[caseKey(prior)]);
@@ -221,7 +265,7 @@
         else if ([status, oldStatus].includes(PENDING)) change = "缺少可判定结果";
         else {
           comparable++;
-          change = status === oldStatus ? "结果相同" : status === PASS ? "已修好" : "退步";
+          change = status === oldStatus ? (status === FAIL ? "持续失败" : "持续通过") : status === PASS ? "已修好" : "退步";
           if (change === "退步") regressions++;
         }
       }
@@ -252,7 +296,7 @@
     const pairs = [];
     for (const left of run.answers.filter(row => row.model === first)) {
       const right = side.get(left.id);
-      if (!right || !["input", "expected", "category", "rule", "checkpoints", "device_test"].every(
+      if (!right || !["input", "expected", "category", "rule", "checkpoints", "device_test", "tools"].every(
         field => JSON.stringify(left[field]) === JSON.stringify(right[field])
       )) continue;
       pairs.push({ id: left.id, first: left.rule_pass, second: right.rule_pass });
@@ -260,7 +304,7 @@
     return pairs;
   }
 
-  const core = { EXACT, NORMALIZED, ACTIONS, normalize, execute, score, parseData, recordOf,
+  const core = { EXACT, NORMALIZED, TOOL, BADCASES, ACTIONS, normalize, execute, score, parseData, recordOf,
     caseKey, targetOf, payloadFor, collect, report, csvExport, paired };
   if (typeof module === "object" && module.exports) module.exports = core;
   else root.LabCore = core;

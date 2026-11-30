@@ -12,11 +12,12 @@ import pandas as pd
 IMPROVED = "已修好"
 REGRESSED = "退步"
 UNCHANGED = "规则结果相同"
+UNRESOLVED = "持续失败"
 MISSING = "缺少回答"
 UNPAIRED = "仅一轮有此题"
 CHANGED = "题目或评分标准变化"
-COMPARABLE = (IMPROVED, REGRESSED, UNCHANGED)
-ALIGN_FIELDS = ("input", "expected", "category", "rule", "checkpoints", "device_test")
+COMPARABLE = (IMPROVED, REGRESSED, UNCHANGED, UNRESOLVED)
+ALIGN_FIELDS = ("input", "expected", "category", "rule", "checkpoints", "device_test", "tools")
 
 
 @dataclass
@@ -57,6 +58,19 @@ class RunStore:
                     case_id TEXT PRIMARY KEY, payload TEXT NOT NULL
                 )
             """)
+            db.execute("CREATE TABLE IF NOT EXISTS question_sets (name TEXT PRIMARY KEY COLLATE NOCASE)")
+            db.execute("""
+                CREATE TABLE IF NOT EXISTS set_questions (
+                    collection TEXT NOT NULL, case_id TEXT NOT NULL, payload TEXT NOT NULL,
+                    PRIMARY KEY (collection, case_id), FOREIGN KEY (collection) REFERENCES question_sets(name)
+                )
+            """)
+            db.execute("""
+                CREATE TABLE IF NOT EXISTS judgments (
+                    run_id TEXT NOT NULL, model TEXT NOT NULL, case_id TEXT NOT NULL, judgment TEXT NOT NULL,
+                    PRIMARY KEY (run_id, model, case_id), FOREIGN KEY (run_id) REFERENCES runs(run_id)
+                )
+            """)
             db.execute("PRAGMA foreign_keys = ON")
             yield db
 
@@ -79,12 +93,12 @@ class RunStore:
                      for (model, case_id), review in reviews.items()],
                 )
 
-    def list_runs(self):
+    def list_runs(self, limit=-1):
         with self.connection() as db:
             records = [dict(row) for row in db.execute("""
                 SELECT run_id, created_at, source, planned_count, answered_count, config FROM runs
-                ORDER BY rowid DESC
-            """)]
+                ORDER BY rowid DESC LIMIT ?
+            """, (limit,))]
         for record in records:
             config = json.loads(record.pop("config"))
             record["model_names"] = [model["name"] for model in config.get("models", [])]
@@ -116,39 +130,79 @@ class RunStore:
                 ON CONFLICT(run_id, model, case_id) DO UPDATE SET review = excluded.review
             """, (run_id, *key, json.dumps(review, ensure_ascii=False)))
 
-    def list_questions(self):
+    def judgments(self, run_id):
         with self.connection() as db:
-            return [json.loads(row["payload"]) for row in db.execute("SELECT payload FROM questions ORDER BY rowid")]
+            return {
+                (row["model"], row["case_id"]): json.loads(row["judgment"])
+                for row in db.execute("SELECT * FROM judgments WHERE run_id = ?", (run_id,))
+            }
 
-    def save_question(self, question, *, update_id=None):
+    def save_judgments(self, run_id, records):
+        with self.connection() as db:
+            db.executemany("""
+                INSERT INTO judgments VALUES (?, ?, ?, ?)
+                ON CONFLICT(run_id, model, case_id) DO UPDATE SET judgment = excluded.judgment
+                WHERE excluded.judgment IS NOT NULL
+            """, [(run_id, model, case_id, json.dumps(result, ensure_ascii=False))
+                   for (model, case_id), result in records.items()])
+
+    def list_question_sets(self):
+        with self.connection() as db:
+            return [row["name"] for row in db.execute("SELECT name FROM question_sets ORDER BY rowid")]
+
+    def create_question_set(self, name):
+        name = name.strip()
+        if not name or len(name) > 80 or name == "默认题库":
+            raise ValueError("测试集名称须为 1 到 80 个字符，并与默认题库区分。")
+        with self.connection() as db:
+            if not db.execute("INSERT OR IGNORE INTO question_sets VALUES (?)", (name,)).rowcount:
+                raise ValueError("该测试集名称已存在。")
+        return name
+
+    def list_questions(self, collection=""):
+        with self.connection() as db:
+            sql = "SELECT payload FROM questions ORDER BY rowid"
+            if collection:
+                sql = "SELECT payload FROM set_questions WHERE collection = ? ORDER BY rowid"
+            return [json.loads(row["payload"]) for row in db.execute(sql, (collection,) if collection else ())]
+
+    def save_question(self, question, *, update_id=None, collection=""):
         if update_id is not None and question["id"] != update_id:
             raise ValueError("已有题目的题号保持不变。")
         payload = json.dumps(question, ensure_ascii=False)
         with self.connection() as db:
             if update_id is None:
                 inserted = db.execute(
-                    "INSERT INTO questions VALUES (?, ?) ON CONFLICT(case_id) DO NOTHING",
-                    (question["id"], payload),
+                    "INSERT OR IGNORE INTO set_questions VALUES (?, ?, ?)" if collection
+                    else "INSERT OR IGNORE INTO questions VALUES (?, ?)",
+                    (collection, question["id"], payload) if collection else (question["id"], payload),
                 ).rowcount
                 if not inserted:
                     raise ValueError("该题号已在我的题库中，请更换题号或编辑已有题目。")
             else:
                 updated = db.execute(
-                    "UPDATE questions SET payload = ? WHERE case_id = ?", (payload, update_id)
+                    "UPDATE set_questions SET payload = ? WHERE collection = ? AND case_id = ?" if collection
+                    else "UPDATE questions SET payload = ? WHERE case_id = ?",
+                    (payload, collection, update_id) if collection else (payload, update_id),
                 ).rowcount
                 if not updated:
                     raise ValueError("这道题已不在题库中，请重新选择。")
 
-    def add_questions(self, questions):
+    def add_questions(self, questions, collection=""):
         with self.connection() as db:
             return db.executemany(
-                "INSERT INTO questions VALUES (?, ?) ON CONFLICT(case_id) DO NOTHING",
-                [(question["id"], json.dumps(question, ensure_ascii=False)) for question in questions],
+                "INSERT OR IGNORE INTO set_questions VALUES (?, ?, ?)" if collection
+                else "INSERT OR IGNORE INTO questions VALUES (?, ?)",
+                [((collection,) if collection else ()) + (question["id"], json.dumps(question, ensure_ascii=False))
+                 for question in questions],
             ).rowcount
 
-    def delete_question(self, case_id):
+    def delete_question(self, case_id, collection=""):
         with self.connection() as db:
-            db.execute("DELETE FROM questions WHERE case_id = ?", (case_id,))
+            if collection:
+                db.execute("DELETE FROM set_questions WHERE collection = ? AND case_id = ?", (collection, case_id))
+            else:
+                db.execute("DELETE FROM questions WHERE case_id = ?", (case_id,))
 
 
 def frame_json(frame):
@@ -174,7 +228,7 @@ def compare_runs(baseline, baseline_model, candidate, candidate_model):
         elif any(old_case.get(field, "") != new_case.get(field, "") for field in ALIGN_FIELDS):
             status = CHANGED
         elif old_answer["rule_pass"] == new_answer["rule_pass"]:
-            status = UNCHANGED
+            status = UNCHANGED if new_answer["rule_pass"] else UNRESOLVED
         else:
             status = IMPROVED if new_answer["rule_pass"] else REGRESSED
         changes.append({
